@@ -2063,7 +2063,7 @@ int engine_run(susanin_config *cfg, const char *conf_path)
             if (!dl_at)
                 dl_at = now;
             else if (now - dl_at >= 300) {
-                char dl[192];
+                char dl[256];
                 dl_at = now;
                 dns_lan_stats(dl, sizeof(dl));
                 slogf(SL_INFO, "dns_lan: %s", dl);

@@ -128,6 +128,7 @@ static dl_entry g_cache[DNS_LAN_CACHE];
 static dl_pend g_pend[DNS_LAN_PEND];
 static unsigned long g_q_total, g_q_cache, g_q_local, g_q_tunnel, g_q_direct;
 static unsigned long g_q_fail, g_q_escalate;
+static unsigned long g_q_junk;
 
 #define DL_VIA_SOCKS  0
 #define DL_VIA_IFACE  1
@@ -173,7 +174,7 @@ static long long dl_now_ms(void)
 static void dl_stats_reset(void)
 {
     g_q_total = g_q_cache = g_q_local = g_q_tunnel = g_q_direct = 0;
-    g_q_fail = g_q_escalate = 0;
+    g_q_fail = g_q_escalate = g_q_junk = 0;
 }
 
 /* Редкий WARN: причины отказа, чтобы не гадать по «нет ответа». */
@@ -212,6 +213,8 @@ static int dl_question(const unsigned char *m, int len, char *key, size_t kn,
         return 0;
     while (off < len && m[off] && labels < 32) {
         int l = m[off];
+        if (l > 63)
+            return 0;                /* метка длиннее 63 байт — не имя */
         if (off + 1 + l > len)
             return 0;
         if (i + l + 2 >= (int)nn)
@@ -220,6 +223,11 @@ static int dl_question(const unsigned char *m, int len, char *key, size_t kn,
             name[i++] = '.';
         for (int k = 0; k < l; k++) {
             unsigned char c = m[off + 1 + k];
+            /* Управляющие байты в метке — верный признак не-DNS трафика
+             * (handshake QUIC/DoQ, мусор), настоящие имена их не содержат:
+             * IDN приходят punycode или UTF-8 (>= 0x80), сервисные — с '_'. */
+            if (c < 0x20 || c == 0x7f)
+                return 0;
             if (c >= 'A' && c <= 'Z')
                 c = (unsigned char)(c - 'A' + 'a');
             name[i++] = (char)c;
@@ -229,6 +237,10 @@ static int dl_question(const unsigned char *m, int len, char *key, size_t kn,
     }
     if (off + 5 > len)
         return 0;
+    if (!i)
+        return 0;                    /* корневой вопрос (QNAME="."): клиентам
+                                      * не нужен, а на деле это почти всегда
+                                      * остаток не-DNS трафика */
     name[i] = '\0';
     *qtype = (unsigned)((m[off + 1] << 8) | m[off + 2]);
     snprintf(key, kn, "%s|%u", name, *qtype);
@@ -259,6 +271,43 @@ static int skip_name(const unsigned char *m, int len, int off)
         off += 1 + m[off];
     }
     return -1;
+}
+
+/* Заголовок QUIC (RFC 9000, long header): в первом байте старшие два бита
+ * установлены, дальше 4 байта версии. DoQ-клиенты (RFC 9250) ходят иногда на
+ * udp/53, а DNAT `dns_lan` уводит на форвардер весь UDP/53 из LAN. Версии:
+ * v1, v2 (RFC 9420) и grease-диапазон 0xff0000xx (Version Negotiation). */
+static int dl_quic(const unsigned char *m, int len)
+{
+    if (len < 6 || (m[0] & 0xc0) != 0xc0)
+        return 0;
+    if (m[1] == 0x00 && m[2] == 0x00 && m[3] == 0x00 && m[4] == 0x01)
+        return 1;
+    if (m[1] == 0x6b && m[2] == 0x33 && m[3] == 0x43 && m[4] == 0xcf)
+        return 1;
+    if (m[1] == 0xff && m[2] == 0x00 && m[3] == 0x00)
+        return 1;
+    return 0;
+}
+
+/* Мусорная датаграмма на порту форвардера — в журнал с источником: без адреса
+ * по одному содержимому не понять, какое устройство её слал. Не чаще раза в
+ * минуту; первые байты — чтобы различать классы мусора. */
+static void dl_junk_warn(const struct sockaddr_in *from, int len,
+                         const unsigned char *p)
+{
+    static time_t last;
+    time_t now = time(NULL);
+    char ip[32];
+
+    if (now - last < 60)
+        return;
+    last = now;
+    inet_ntop(AF_INET, &from->sin_addr, ip, sizeof(ip));
+    slogf(SL_WARN, "dns_lan: не-DNS пакет от %s:%u (len=%d, %02x %02x %02x %02x) — отброшен",
+          ip, (unsigned)ntohs(from->sin_port), len,
+          len > 0 ? p[0] : 0, len > 1 ? p[1] : 0,
+          len > 2 ? p[2] : 0, len > 3 ? p[3] : 0);
 }
 
 /* Ответ годится? 0 — пусто/подмена (127.0.0.1, 0.0.0.0), 1 — есть записи. */
@@ -1126,8 +1175,16 @@ static void dl_drain_clients(void)
                 dl_pend_done(p, q, n);
             continue;
         }
-        if (!dl_question(q, n, key, sizeof(key), &qtype, name, sizeof(name)))
+        if (dl_quic(q, n)) {
+            g_q_junk++;
+            dl_junk_warn(&from, n, q);
             continue;
+        }
+        if (!dl_question(q, n, key, sizeof(key), &qtype, name, sizeof(name))) {
+            g_q_junk++;              /* не-DNS мусор на порту 53: DoQ-шум,
+                                      * обрывки, случайные пакеты */
+            continue;
+        }
         g_q_total++;
         e = dl_cache_get(key, time(NULL));
         if (e && e->len >= 12) {
@@ -1782,12 +1839,13 @@ int dns_lan_stats(char *out, size_t n)
     if (!out || n == 0)
         return 0;
     snprintf(out, n, "listen=%d via=%s upstreams=%d queries=%lu cached=%lu "
-             "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu pend=%d",
+             "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu junk=%lu "
+             "pend=%d",
              g_fd >= 0 ? DNS_LAN_PORT : 0,
              g_mode == DL_VIA_SOCKS ? "socks-tcp" :
              g_mode == DL_VIA_IFACE ? g_tun_name : "direct",
              g_up_n, g_q_total, g_q_cache, g_q_local, g_q_escalate,
-             g_q_tunnel, g_q_direct, g_q_fail, dns_lan_pending());
+             g_q_tunnel, g_q_direct, g_q_fail, g_q_junk, dns_lan_pending());
     return (int)g_q_total;
 }
 
@@ -1800,7 +1858,7 @@ const char *dns_lan_state_path(const susanin_config *cfg)
 
 void dns_lan_write_snapshot(const susanin_config *cfg)
 {
-    char line[192];
+    char line[256];
     FILE *f = fopen(dns_lan_state_path(cfg), "w");
 
     if (!f)
