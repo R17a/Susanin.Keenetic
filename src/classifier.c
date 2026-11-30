@@ -1460,11 +1460,26 @@ static void promote_test(classifier_ctx *ctx, const ct_flow *f, time_t now,
             }
             if (!direct_probe_sec_ok(now))
                 return;   /* лимит на секунду: решим в следующий проход, не заворачиваем */
-            if (health_probe_tcp_direct(f->dst, f->dport, DIRECT_PROBE_MS)) {
-                dok_add(f->dst, now, DOK_TTL_OK);
-                slogf(SL_INFO, "AUTO-SUSANIN: %s skip %s -> %s:%u (прямой путь отвечает)",
-                      stage, f->src, f->dst, f->dport);
-                return;
+            {
+                /* «Прямой отвечает» — только если рукопожатие доводится до
+                 * ответа сервера: при блокировке по имени SYN проходит, а TLS
+                 * рвётся, и голый connect() врал в пользу прямого пути. */
+                char rsni[DNS_DOMAIN_MAX];
+                int alive;
+                rsni[0] = '\0';
+                if (f->dport == 443)
+                    (void)dns_sniff_domain_of(f->dst, rsni, sizeof(rsni));
+                alive = rsni[0]
+                            ? health_probe_tls_direct(f->dst, f->dport, rsni,
+                                                      DIRECT_PROBE_MS)
+                            : health_probe_tcp_direct(f->dst, f->dport,
+                                                      DIRECT_PROBE_MS);
+                if (alive) {
+                    dok_add(f->dst, now, DOK_TTL_OK);
+                    slogf(SL_INFO, "AUTO-SUSANIN: %s skip %s -> %s:%u (прямой путь отвечает)",
+                          stage, f->src, f->dst, f->dport);
+                    return;
+                }
             }
         }
     }

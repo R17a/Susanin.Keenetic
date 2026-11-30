@@ -363,3 +363,124 @@ int health_probe_tcp_direct(const char *dst, unsigned port, int timeout_ms)
     close(fd);
     return r;
 }
+
+static void put16(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char)((v >> 8) & 0xff);
+    p[1] = (unsigned char)(v & 0xff);
+}
+
+static void put24(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char)((v >> 16) & 0xff);
+    p[1] = (unsigned char)((v >> 8) & 0xff);
+    p[2] = (unsigned char)(v & 0xff);
+}
+
+/* Минимальный TLS 1.2 ClientHello с SNI. Проба не соединение: содержимое
+ * (random, session_id) не секрет и не используется повторно. */
+int health_tls_hello(unsigned char *b, size_t cap, const char *sni)
+{
+    size_t sni_len, i, hs_pos, ext_len_pos, p_ext_len, p_list_len, p_name_len;
+
+    if (!b || !sni || !sni[0])
+        return 0;
+    sni_len = strlen(sni);
+    if (sni_len > 200 || cap < 100 + sni_len)
+        return 0;
+
+    i = 0;
+    b[i++] = 0x16;                       /* handshake record */
+    b[i++] = 0x03; b[i++] = 0x01;
+    b[i++] = 0; b[i++] = 0;              /* длина записи — в конце */
+    hs_pos = i;                          /* тип рукопожатия */
+    b[i++] = 0x01;                       /* ClientHello */
+    b[i++] = 0; b[i++] = 0; b[i++] = 0;  /* длина рукопожатия — в конце */
+    b[i++] = 0x03; b[i++] = 0x03;        /* client_version TLS 1.2 */
+    memset(b + i, 0x2a, 32); i += 32;    /* random */
+    b[i++] = 0x00;                       /* session_id: пусто */
+    b[i++] = 0x00; b[i++] = 0x08;        /* cipher_suites: 4 набора */
+    b[i++] = 0xC0; b[i++] = 0x2F;        /* ECDHE_RSA_AES128_GCM */
+    b[i++] = 0xCC; b[i++] = 0xA8;        /* ECDHE_RSA_CHACHA20 */
+    b[i++] = 0x00; b[i++] = 0x9C;        /* RSA_AES128_GCM */
+    b[i++] = 0x00; b[i++] = 0x2F;        /* RSA_AES128_SHA */
+    b[i++] = 0x01; b[i++] = 0x00;        /* compression: null */
+    ext_len_pos = i;
+    b[i++] = 0; b[i++] = 0;              /* extensions len — в конце */
+
+    /* server_name (SNI): именно её режет блокировка по имени */
+    b[i++] = 0x00; b[i++] = 0x00;
+    p_ext_len = i;
+    b[i++] = 0; b[i++] = 0;
+    p_list_len = i;
+    b[i++] = 0; b[i++] = 0;
+    b[i++] = 0x00;                       /* host_name */
+    p_name_len = i;
+    b[i++] = 0; b[i++] = 0;
+    memcpy(b + i, sni, sni_len);
+    i += sni_len;
+    put16(b + p_name_len, (unsigned)sni_len);
+    put16(b + p_list_len, (unsigned)(sni_len + 3));
+    put16(b + p_ext_len, (unsigned)(sni_len + 5));
+
+    /* supported_versions (TLS 1.2) */
+    b[i++] = 0x00; b[i++] = 0x2b;
+    b[i++] = 0x00; b[i++] = 0x03;
+    b[i++] = 0x02; b[i++] = 0x03; b[i++] = 0x03;
+
+    put16(b + ext_len_pos, (unsigned)(i - ext_len_pos - 2));
+    put24(b + hs_pos + 1, (unsigned)(i - hs_pos - 4));
+    put16(b + 3, (unsigned)(i - 5));
+    return (int)i;
+}
+
+int health_probe_tls_direct(const char *dst, unsigned port, const char *sni,
+                            int timeout_ms)
+{
+    int fd, ok = 0, hl;
+    struct sockaddr_in to;
+    unsigned char hello[512], resp[8];
+    struct pollfd pfd;
+
+    if (!dst || !dst[0] || port == 0 || port > 65535 || !sni || !sni[0])
+        return 0;
+    if (timeout_ms <= 0)
+        timeout_ms = 1500;
+    hl = health_tls_hello(hello, sizeof(hello), sni);
+    if (hl <= 0)
+        return 0;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return 0;
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, dst, &to.sin_addr) != 1) {
+        close(fd);
+        return 0;
+    }
+    if (!tcp_connect_timeout(fd, &to, timeout_ms)) {
+        close(fd);
+        return 0;
+    }
+#ifdef MSG_NOSIGNAL
+    if (send(fd, hello, (size_t)hl, MSG_NOSIGNAL) != hl) {
+#else
+    if (send(fd, hello, (size_t)hl, 0) != hl) {
+#endif
+        close(fd);
+        return 0;                        /* порт принял SYN, но не данные */
+    }
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, timeout_ms) > 0) {
+        ssize_t n = recv(fd, resp, sizeof(resp), 0);
+        /* Ответ сервера — TLS-запись (handshake или alert): путь работает.
+         * Молчание/сброс — блокировка по SNI: пин снимать нельзя. */
+        if (n >= 1 && resp[0] >= 0x14 && resp[0] <= 0x17)
+            ok = 1;
+    }
+    close(fd);
+    return ok;
+}

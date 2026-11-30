@@ -17,7 +17,7 @@ SRCS = src/main.c src/config.c src/discover.c src/conntrack.c src/state.c \
 OBJS = $(SRCS:.c=.o)
 
 TARGET = susanin-agent
-TESTS = tests/test_conntrack tests/test_config tests/test_ops tests/test_web_list tests/test_web_choices tests/test_state tests/test_backend_value tests/test_backend_lock tests/test_classifier_key tests/test_classifier_media tests/test_classifier_synfail tests/test_classifier_stall tests/test_config_sync tests/test_dns_sniff_stats tests/test_socks_timeout tests/test_web_token tests/test_release tests/test_vpin tests/test_entryparse tests/test_snisniff tests/test_va_soft tests/test_log_level tests/test_lang tests/test_dns_lan tests/test_ay
+TESTS = tests/test_conntrack tests/test_config tests/test_ops tests/test_web_list tests/test_web_choices tests/test_state tests/test_backend_value tests/test_backend_lock tests/test_classifier_key tests/test_classifier_media tests/test_classifier_synfail tests/test_classifier_stall tests/test_config_sync tests/test_dns_sniff_stats tests/test_socks_timeout tests/test_web_token tests/test_release tests/test_vpin tests/test_entryparse tests/test_snisniff tests/test_va_soft tests/test_log_level tests/test_lang tests/test_dns_lan tests/test_ay tests/test_health_tls
 SAMPLES = testdata/nf_conntrack.samples
 # Объекты для тестов, которые включают .c-файл в свой TU (тогда его .o линковать нельзя).
 TEST_OBJS = $(filter-out src/main.o,$(OBJS))
@@ -87,6 +87,7 @@ test-local: all $(TESTS)
 	./tests/test_log_level
 	./tests/test_lang
 	./tests/test_dns_lan
+	./tests/test_health_tls
 	./tests/test_ay
 	sh tests/test-egress-failover.sh
 	sh tests/test-installer-sync.sh
@@ -107,6 +108,10 @@ tests/test_entryparse: tests/test_entryparse.c src/entryparse.c src/entryparse.h
 # ни сети, ни конфига, поэтому линкуем только его.
 tests/test_dns_lan: tests/test_dns_lan.c src/dns_lan.h src/log.c src/log.h src/config.h
 	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_dns_lan.c src/log.c src/lang.c src/lang_catalog.c
+
+# TLS ClientHello с SNI для пробы «прямой ожил»: проверяем структуру записи.
+tests/test_health_tls: tests/test_health_tls.c src/health.c src/health.h src/log.c src/log.h src/config.h
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_health_tls.c src/health.c src/log.c src/lang.c src/lang_catalog.c
 
 # AY: заглушка закрытого транспорта + разбор ay-ключей. ay_client.c тянет
 # config/log/lang и pthread, поэтому линкуем их явно (в публичной сборке

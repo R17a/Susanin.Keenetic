@@ -991,8 +991,19 @@ static void vq_child(const susanin_config *cfg, const int *idx, int n, int fd)
             ok = vpn_measurable
                      ? health_probe_via_socks(cfg, ip, (int)port, VPIN_TIMEOUT_MS)
                      : VPIN_PROBE_NA;
-        else
-            ok = health_probe_tcp_direct(ip, port, VPIN_TIMEOUT_MS) ? 1 : 0;
+        else {
+            /* «Ожил» проверяем на уровне TLS: при блокировке по имени SYN
+             * проходит, а рукопожатие рвётся — голый connect() давал ложное
+             * «прямой жив» и снимал рабочий пин. */
+            char sni[DNS_DOMAIN_MAX];
+            sni[0] = '\0';
+            if (port == 443)
+                (void)dns_sniff_domain_of(ip, sni, sizeof(sni));
+            if (sni[0])
+                ok = health_probe_tls_direct(ip, port, sni, VPIN_TIMEOUT_MS) ? 1 : 0;
+            else
+                ok = health_probe_tcp_direct(ip, port, VPIN_TIMEOUT_MS) ? 1 : 0;
+        }
         clock_gettime(CLOCK_MONOTONIC, &t1);
         lat = (int)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
         /* Строка привязана к адресу и запрошенному состоянию: родитель
