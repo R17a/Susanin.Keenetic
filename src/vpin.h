@@ -44,8 +44,27 @@ enum {
  * в очередь не попадают (TCP-проба ничего про них не знает — см. vpin_note).
  * Повторный вызов для того же адреса обновляет порт и срок. В режиме без
  * туннельной пробы (vpin_set_tunnel_probe(0)) запись сразу уходит в
- * Q_DIRECT: проверять «жив ли туннель» там нечем. */
-void vpin_note(const char *ip, unsigned short port, int udp, time_t now);
+ * Q_DIRECT: проверять «жив ли туннель» там нечем.
+ *
+ * Возвращает число последних циклов «сняли пин -> трафик снова выучил VPN»
+ * (0 — истории нет). При >= VPIN_STICKY_AT адрес в очередь НЕ ставится:
+ * пробника обманчива, эмпирика говорит, что прямой путь для него негоден;
+ * пин остаётся, аудит адрес больше не трогает. */
+int vpin_note(const char *ip, unsigned short port, int udp, time_t now);
+
+/* Анти-дребезг (bounce): движок зовёт при каждом автоснятии пина. Если тот
+ * же адрес в окне VPIN_BOUNCE_S возвращается в очередь уликой заново — это
+ * цикл «вернули на прямой -> снова деградация -> выучили в VPN». После
+ * VPIN_STICKY_AT циклов пин становится липким (см. vpin_note). */
+#define VPIN_STICKY_AT 2
+#define VPIN_BOUNCE_S  (3 * 3600)
+void vpin_released(const char *ip, time_t now);
+
+/* Латентность последней удачной туннельной пробы (мс), запоминаемая при
+ * переходе Q_VPN -> Q_DIRECT: возврат разрешён только прямому пути, который
+ * не медленнее этого значения с запасом. 0 — измерения не было. */
+void vpin_set_latref(int idx, int lat_ms);
+int vpin_latref(int idx);
 
 /* Меряем ли качество VPN-пути (локальный SOCKS есть только в tproxy)?
  * Выключается — существующие Q_VPN переводятся в Q_DIRECT со свежим сроком,
@@ -94,7 +113,8 @@ void vpin_counters(unsigned long *bad, unsigned long *slow,
                    unsigned long *back, unsigned long *skip);
 
 /* Снимок для VPIN_STATS_FILE: первой строкой
- *   "vpin: check=%d interval=%ds pending=%d/vpn=%d bad=%lu slow=%lu back=%lu skip=%lu",
+ *   "vpin: check=%d interval=%ds pending=%d/vpn=%d bad=%lu slow=%lu back=%lu "
+ *   "skip=%lu sticky=%d",
  * далее строки очереди "q <ip> <vpn|direct> <port>" — по ним `why` показывает,
  * стоит ли адрес в аудите. Возвращает длину строки. */
 int vpin_format(char *out, size_t n, int check, int interval);

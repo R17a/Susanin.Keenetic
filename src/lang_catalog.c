@@ -71,6 +71,9 @@ const struct lang_msg g_lang_msgs[] = {
     { "health %s: ICMP 0/%d, TCP %d — считаю живым", "health %s: ICMP 0/%d, TCP %d — assuming alive", "health %s: ICMP 0/%d, TCP %d — 视为存活" },
     { "VPIN: %s — %s через туннель (%d мс), промах %d/%d, перепроверка через %d с", "VPIN: %s — %s via tunnel (%d ms), miss %d/%d, recheck in %d s", "VPIN: %s — %s 经隧道（%d ms），未命中 %d/%d，%d s 后复查" },
     { "VPIN: %s — %s через туннель (%d мс), два промаха подряд, возвращаю напрямую", "VPIN: %s — %s via tunnel (%d ms), two misses in a row, returning to direct", "VPIN: %s — %s 经隧道（%d ms），连续两次未命中，恢复直连" },
+    { "VPIN: %s — прямой отвечает, но медленнее туннеля (%d мс > %d мс), промах %d/%d", "VPIN: %s — direct responds but is slower than the tunnel (%d ms > %d ms), miss %d/%d", "VPIN: %s — 直连有响应但慢于隧道（%d ms > %d ms），未命中 %d/%d" },
+    { "VPIN: %s — прямой не лучше туннеля %d раза подряд, снимаю с аудита", "VPIN: %s — direct is not better than the tunnel %d times in a row, dropping audit", "VPIN: %s — 直连续 %d 次不优于隧道，停止审计" },
+    { "VPIN: %s — возврат на прямой дребезжит, пин закрепляю в VPN", "VPIN: %s — returning to direct keeps flapping, pinning to VPN", "VPIN: %s — 恢复直连反复抖动，固定为 VPN" },
     { "VPIN: %s — прямой путь снова жив, снимаю VPN-пин", "VPIN: %s — direct path alive again, removing VPN pin", "VPIN: %s — 直连路径恢复可用，取消 VPN 固定" },
     { "VPIN: %s — прямой мёртв %d раз подряд, снимаю с аудита", "VPIN: %s — direct dead %d times in a row, dropping from audit", "VPIN: %s — 直连连续 %d 次不可用，停止审计" },
     { "прошлый запуск завершён штатно; его последняя строка: %s", "previous run finished cleanly; its last line: %s", "上次运行正常结束；其最后一行：%s" },
@@ -194,4 +197,4 @@ const struct lang_msg g_lang_msgs[] = {
     { "vpn_never: +%d/-%d entries, %d domain(s), now %d direct", "vpn_never: +%d/-%d entries, %d domain(s), now %d direct", "vpn_never: +%d/-%d entries, %d domain(s), now %d direct" },
     { "web: listening on %s:%d", "web: listening on %s:%d", "web: listening on %s:%d" },
 };
-const int g_lang_msgs_n = 191;
+const int g_lang_msgs_n = 194;

@@ -19,9 +19,20 @@ static struct {
     unsigned char udp;     /* протокол потока-улики; UDP в очередь не ставим */
     unsigned char nfails;  /* подряд идущие промахи пробы */
     int holdoff;           /* ранняя перепроверка после промаха, сек; 0 = обычно */
+    int latref;            /* латентность удачной туннельной пробы, мс (0 нет) */
     int state;
     time_t at;
 } q[VPIN_MAX];
+
+/* История «сняли пин -> снова выучился в VPN»: циклы дребезга по адресу.
+ * Отдельно от очереди: слот на момент переучивания уже освобождён. */
+#define VPIN_REL 16
+static struct {
+    char ip[16];
+    time_t released_at;    /* момент последнего автоматического снятия */
+    unsigned char cycles;  /* засчитанные циклы «сняли -> переучили» */
+    unsigned char pending; /* снятие ожидает возврата в очередь */
+} rel[VPIN_REL];
 
 static unsigned long n_bad, n_slow, n_back, n_skip;
 
@@ -53,22 +64,82 @@ static int slot_take(void)
     return oldest;
 }
 
-void vpin_note(const char *ip, unsigned short port, int udp, time_t now)
+/* Запись bounce-истории для адреса; при переполнении — самое старое снятие. */
+static int rel_take(const char *ip)
+{
+    int i, oldest = -1;
+    for (i = 0; i < VPIN_REL; i++) {
+        if (!rel[i].ip[0])
+            return i;
+        if (strcmp(rel[i].ip, ip) == 0)
+            return i;
+        if (oldest < 0 || rel[i].released_at < rel[oldest].released_at)
+            oldest = i;
+    }
+    return oldest;
+}
+
+void vpin_released(const char *ip, time_t now)
 {
     int i;
-    if (!ip || !ip[0] || strlen(ip) >= sizeof(q[0].ip))
+    if (!ip || !ip[0] || strlen(ip) >= sizeof(rel[0].ip))
         return;
+    i = rel_take(ip);
+    if (strcmp(rel[i].ip, ip) != 0) {
+        snprintf(rel[i].ip, sizeof(rel[i].ip), "%s", ip);
+        rel[i].cycles = 0;
+    } else if (rel[i].pending && now - rel[i].released_at > VPIN_BOUNCE_S) {
+        rel[i].cycles = 0;            /* прежняя история протухла */
+    }
+    rel[i].released_at = now;
+    rel[i].pending = 1;
+}
+
+int vpin_note(const char *ip, unsigned short port, int udp, time_t now)
+{
+    int i, r, cyc = 0;
+
+    if (!ip || !ip[0] || strlen(ip) >= sizeof(q[0].ip))
+        return 0;
     /* UDP-поток в очередь не идёт: проба аудита — TCP (SOCKS CONNECT /
      * connect()), живой UDP-сервис (QUIC/RTSP/RTP) на тот же порт по-TCP
      * может молчать, и «нет ответа» снимет рабочий пин, оборвав поток.
      * Решение по UDP-адресам оставляет только само обучение. */
     if (udp)
-        return;
+        return 0;
+
+    /* Анти-дребезг: адрес переучился в VPN вскоре после того, как аудит сам
+     * вернул его на прямой путь, — значит проба «прямой ожил» была ложной
+     * (TCP-handshake ТСПУ пропускает, а TLS/трафик режет). Каждый такой
+     * цикл засчитываем; с VPIN_STICKY_AT адрес в аудит больше не ставим:
+     * пин остаётся в VPN. История гаснет, если снятие просрочено окном или
+     * адрес жил без возвратов дольше окна, умноженного на восемь. */
+    for (r = 0; r < VPIN_REL; r++) {
+        if (!rel[r].ip[0] || strcmp(rel[r].ip, ip) != 0)
+            continue;
+        if (rel[r].pending) {
+            rel[r].pending = 0;
+            if (now - rel[r].released_at <= VPIN_BOUNCE_S) {
+                if (rel[r].cycles < 255)
+                    rel[r].cycles++;
+                rel[r].released_at = now;
+            }
+        } else if (now - rel[r].released_at > VPIN_BOUNCE_S * 8) {
+            rel[r].cycles = 0;        /* тихая жизнь — начинаем с чистого листа */
+            rel[r].ip[0] = '\0';
+            break;
+        }
+        cyc = rel[r].cycles;
+        break;
+    }
+    if (cyc >= VPIN_STICKY_AT)
+        return cyc;                   /* липкий: в очередь не ставим */
+
     i = slot_find(ip);
     if (i < 0) {
         i = slot_take();
         if (i < 0)
-            return;
+            return cyc;
         snprintf(q[i].ip, sizeof(q[i].ip), "%s", ip);
     }
     /* Повторная улика — как новая: сначала снова нужна проверка туннеля,
@@ -77,8 +148,10 @@ void vpin_note(const char *ip, unsigned short port, int udp, time_t now)
     q[i].udp = 0;
     q[i].nfails = 0;
     q[i].holdoff = 0;
+    q[i].latref = 0;
     q[i].state = tunnel_probe ? VPIN_Q_VPN : VPIN_Q_DIRECT;
     q[i].at = now;
+    return cyc;
 }
 
 void vpin_set_tunnel_probe(int enabled, time_t now)
@@ -226,6 +299,20 @@ void vpin_free_idx(int idx)
     vpin_set(idx, VPIN_FREE, 0);
 }
 
+void vpin_set_latref(int idx, int lat_ms)
+{
+    if (idx < 0 || idx >= VPIN_MAX || q[idx].state == VPIN_FREE)
+        return;
+    q[idx].latref = lat_ms > 0 ? lat_ms : 0;
+}
+
+int vpin_latref(int idx)
+{
+    if (idx < 0 || idx >= VPIN_MAX)
+        return 0;
+    return q[idx].latref;
+}
+
 void vpin_bump(int what)
 {
     if (what == 0)
@@ -254,16 +341,19 @@ void vpin_counters(unsigned long *bad, unsigned long *slow,
 int vpin_format(char *out, size_t n, int check, int interval)
 {
     unsigned long bad = 0, slow = 0, back = 0, skip = 0;
-    int i, used;
+    int i, used, sticky = 0;
 
     if (!out || n == 0)
         return 0;
     vpin_counters(&bad, &slow, &back, &skip);
+    for (i = 0; i < VPIN_REL; i++)
+        if (rel[i].ip[0] && rel[i].cycles >= VPIN_STICKY_AT)
+            sticky++;
     used = snprintf(out, n,
                     "vpin: check=%d interval=%ds pending=%d/vpn=%d "
-                    "bad=%lu slow=%lu back=%lu skip=%lu",
+                    "bad=%lu slow=%lu back=%lu skip=%lu sticky=%d",
                     check, interval, vpin_pending(), vpin_pending_vpn(),
-                    bad, slow, back, skip);
+                    bad, slow, back, skip, sticky);
     if (used < 0 || (size_t)used >= n)
         return used < 0 ? 0 : (int)n - 1;
     /* Строки очереди — вторичны: если буфер кончился, обрываем их,
@@ -288,6 +378,7 @@ int vpin_format(char *out, size_t n, int check, int interval)
 void vpin_reset(void)
 {
     memset(q, 0, sizeof(q));
+    memset(rel, 0, sizeof(rel));
     n_bad = n_slow = n_back = n_skip = 0;
     tunnel_probe = 1;
 }

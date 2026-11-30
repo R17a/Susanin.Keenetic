@@ -345,6 +345,21 @@
   "zh": "VPIN: %s — %s 经隧道（%d ms），连续两次未命中，恢复直连"
  },
  {
+  "ru": "VPIN: %s — прямой отвечает, но медленнее туннеля (%d мс > %d мс), промах %d/%d",
+  "en": "VPIN: %s — direct responds but is slower than the tunnel (%d ms > %d ms), miss %d/%d",
+  "zh": "VPIN: %s — 直连有响应但慢于隧道（%d ms > %d ms），未命中 %d/%d"
+ },
+ {
+  "ru": "VPIN: %s — прямой не лучше туннеля %d раза подряд, снимаю с аудита",
+  "en": "VPIN: %s — direct is not better than the tunnel %d times in a row, dropping audit",
+  "zh": "VPIN: %s — 直连续 %d 次不优于隧道，停止审计"
+ },
+ {
+  "ru": "VPIN: %s — возврат на прямой дребезжит, пин закрепляю в VPN",
+  "en": "VPIN: %s — returning to direct keeps flapping, pinning to VPN",
+  "zh": "VPIN: %s — 恢复直连反复抖动，固定为 VPN"
+ },
+ {
   "ru": "VPIN: %s — прямой путь снова жив, снимаю VPN-пин",
   "en": "VPIN: %s — direct path alive again, removing VPN pin",
   "zh": "VPIN: %s — 直连路径恢复可用，取消 VPN 固定"

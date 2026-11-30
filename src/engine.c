@@ -753,6 +753,12 @@ static void probe_job_poll(const susanin_config *cfg, int *up, int *miss,
  * только в VPN; снимаем слот из аудита, иначе проверка прямого пути
  * перезапускалась бы вечно (постоянные fork'и). */
 #define VPIN_DIRECT_MAXFAIL 3
+/* Возврат на прямой путь имеет смысл, только когда он НЕ хуже туннеля:
+ * «соединение установилось» при SNI-блоке ничего не доказывает (handshake
+ * проходит, тело режется). Разрешаем снятие пина, если прямая проба не
+ * медленнее последней удачной туннельной на VPIN_DIRECT_SLACK_MS; если
+ * туннельной латентности нет (режим без SOCKS-пробы) — прежнее поведение. */
+#define VPIN_DIRECT_SLACK_MS 150
 
 /* Состояния пробы: 0 = адрес не отвечает, 1 = отвечает, 2 = мерить нечем
  * (SOCKS не слушает / датаплейн вниз). На «2» родитель ничего не снимает —
@@ -817,6 +823,7 @@ static void vq_apply(susanin_state *stp, const susanin_config *cfg,
         }
         if (ok == VPIN_PROBE_OK && lat <= VPIN_SLOW_MS) {
             vpin_set(i, VPIN_Q_DIRECT, now);
+            vpin_set_latref(i, lat);   /* ориентир для возврата на прямой */
             return;
         }
         nf = vpin_fail(i, now, vq_retry_iv(cfg));
@@ -834,19 +841,38 @@ static void vq_apply(susanin_state *stp, const susanin_config *cfg,
               "возвращаю напрямую", ip,
               ok == VPIN_PROBE_OK ? "медленно" : "нет ответа", lat);
         vq_unpin(stp, cfg, ip, now);
+        vpin_released(ip, now);
         vpin_free_idx(i);
         return;
     }
-    /* Q_DIRECT: ожил ли прямой путь. */
+    /* Q_DIRECT: ожил ли прямой путь — и стоит ли на него возвращаться. */
     if (ok == VPIN_PROBE_NA) {
         vpin_bump(3);
         vpin_set(i, VPIN_Q_DIRECT, now);
         return;
     }
     if (ok == VPIN_PROBE_OK) {
+        int ref = vpin_latref(i);
+        if (ref > 0 && lat > ref + VPIN_DIRECT_SLACK_MS) {
+            /* Соединяется, но медленнее туннеля: для сервиса с SNI-блоком
+             * это ровно ложное «ожил». Не возвращаем; после серии таких —
+             * слот снимется с аудита тем же капом. */
+            nf = vpin_fail(i, now, vq_retry_iv(cfg));
+            if (nf < VPIN_DIRECT_MAXFAIL) {
+                slogf(SL_DEBUG, "VPIN: %s — прямой отвечает, но медленнее туннеля "
+                      "(%d мс > %d мс), промах %d/%d",
+                      ip, lat, ref + VPIN_DIRECT_SLACK_MS, nf, VPIN_DIRECT_MAXFAIL);
+                return;
+            }
+            slogf(SL_DEBUG, "VPIN: %s — прямой не лучше туннеля %d раза подряд, "
+                  "снимаю с аудита", ip, nf);
+            vpin_free_idx(i);
+            return;
+        }
         vpin_bump(2);
         slogf(SL_WARN, "VPIN: %s — прямой путь снова жив, снимаю VPN-пин", ip);
         vq_unpin(stp, cfg, ip, now);
+        vpin_released(ip, now);
         vpin_free_idx(i);
         return;
     }

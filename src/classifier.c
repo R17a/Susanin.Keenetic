@@ -1815,7 +1815,13 @@ void clr_judge(classifier_ctx *ctx, const ct_flow *flows, int n, time_t now)
                  * IPTV/медиа-сервисов это 8000/1935/554, где 443 может и не
                  * быть). UDP движок очереди отбрасывает сам: TCP-проба про
                  * UDP-поток ничего не знает. */
-                vpin_note(f->dst, (unsigned short)f->dport, f->l4proto == 17, now);
+                {
+                    int cyc = vpin_note(f->dst, (unsigned short)f->dport,
+                                        f->l4proto == 17, now);
+                    if (cyc == VPIN_STICKY_AT)
+                        slogf(SL_WARN, "VPIN: %s — возврат на прямой дребезжит, "
+                              "пин закрепляю в VPN", f->dst);
+                }
                 cdn_aggregate(ctx, f);
                 frozen_net_aggregate(ctx, f);
                 profile_auto_learn(ctx->cfg, f->dst);
