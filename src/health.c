@@ -3,10 +3,12 @@
 #include "log.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,6 +141,36 @@ static int probe_one(const char *dst, const char *src, const char *dev,
     return 0;
 }
 
+/* Неблокирующий TCP-connect с жёстким сроком. Блокирующий connect() не
+ * ограничивается SO_SNDTIMEO: к заблокированному адресу он ждёт SYN-таймауты
+ * ядра (~130 с) и на всё это время стопорит главный цикл движка. Пробы же
+ * ходят именно в заблокированные адреса, поэтому срок обязан задавать poll(). */
+static int tcp_connect_timeout(int fd, const struct sockaddr_in *to, int timeout_ms)
+{
+    int r, err = 0;
+    int flags;
+    socklen_t elen = sizeof err;
+    struct pollfd pfd;
+
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    r = connect(fd, (const struct sockaddr *)to, sizeof *to);
+    if (r == 0)
+        return 1;
+    if (errno != EINPROGRESS)
+        return 0;
+    pfd.fd = fd;
+    pfd.events = POLLOUT;
+    pfd.revents = 0;
+    r = poll(&pfd, 1, timeout_ms > 0 ? timeout_ms : 1200);
+    if (r <= 0)
+        return 0;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0)
+        return 0;
+    return err == 0;
+}
+
 /* TCP-проба туннеля: подходит для egress без ICMP (VLESS/XRay через TUN).
  * Успех — установилось TCP-соединение (даже если сервер сразу закрыл). */
 static int probe_tcp(const char *dst, int port, const char *src, const char *dev,
@@ -146,7 +178,6 @@ static int probe_tcp(const char *dst, int port, const char *src, const char *dev
 {
     int fd, r;
     struct sockaddr_in to, sin;
-    struct timeval tv;
 
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
@@ -159,9 +190,6 @@ static int probe_tcp(const char *dst, int port, const char *src, const char *dev
             (void)bind(fd, (struct sockaddr *)&sin, sizeof(sin));
     }
     setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
-    tv.tv_sec = 2;
-    tv.tv_usec = 0;
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
     to.sin_port = htons((uint16_t)port);
@@ -169,9 +197,9 @@ static int probe_tcp(const char *dst, int port, const char *src, const char *dev
         close(fd);
         return -1;
     }
-    r = connect(fd, (struct sockaddr *)&to, sizeof(to));
+    r = tcp_connect_timeout(fd, &to, 2000);
     close(fd);
-    return r == 0 ? 1 : 0;
+    return r == 1 ? 1 : 0;
 }
 
 int health_probe_dev(const susanin_config *c, const char *dev, const char *src,
@@ -316,7 +344,6 @@ int health_probe_tcp_direct(const char *dst, unsigned port, int timeout_ms)
 {
     int fd, r;
     struct sockaddr_in to;
-    struct timeval tv;
 
     if (!dst || !dst[0] || port == 0 || port > 65535)
         return 0;
@@ -325,9 +352,6 @@ int health_probe_tcp_direct(const char *dst, unsigned port, int timeout_ms)
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return 0;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
     to.sin_port = htons((uint16_t)port);
@@ -335,7 +359,7 @@ int health_probe_tcp_direct(const char *dst, unsigned port, int timeout_ms)
         close(fd);
         return 0;
     }
-    r = connect(fd, (struct sockaddr *)&to, sizeof(to));
+    r = tcp_connect_timeout(fd, &to, timeout_ms);
     close(fd);
-    return r == 0 ? 1 : 0;
+    return r;
 }
