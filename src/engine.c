@@ -34,8 +34,12 @@
 
 static volatile sig_atomic_t g_stop = 0;
 static volatile sig_atomic_t g_reload = 0;
+static volatile sig_atomic_t g_reprov = 0;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 static void on_hup(int s) { (void)s; g_reload = 1; }
+/* NDM пересобрал netfilter (хук): просим пересобрать датаплейн сразу,
+ * не дожидаясь 5-секундного быстрого контроля. */
+static void on_usr2(int s) { (void)s; g_reprov = 1; }
 
 typedef struct { ct_flow *v; int n; int cap; } flowlist;
 
@@ -1818,6 +1822,8 @@ int engine_run(susanin_config *cfg, const char *conf_path)
         sigaction(SIGTERM, &sa, NULL);
         sa.sa_handler = on_hup;
         sigaction(SIGHUP, &sa, NULL);
+        sa.sa_handler = on_usr2;
+        sigaction(SIGUSR2, &sa, NULL);
     }
     {
         const char *lf = getenv("SUSANIN_LOG");
@@ -2002,6 +2008,13 @@ int engine_run(susanin_config *cfg, const char *conf_path)
 
     while (!g_stop) {
         time_t now = time(NULL);
+
+        if (g_reprov) {
+            /* Хук NDM попросил пересобрать датаплейн немедленно. */
+            g_reprov = 0;
+            last_dpfast = 0;
+            next_dp_try = 0;
+        }
 
         kids_poll();     /* пожинать детей прямого запуска Xray/S93 (без зомби) */
         reap_strays();   /* и бесхозных, если модули сейчас никого не ждут */
