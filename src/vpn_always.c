@@ -1047,8 +1047,11 @@ int va_refresh(vpn_always *v, const susanin_config *cfg)
         }
     }
 
-    /* Пока идёт первый проход, держим восстановленные из кэша пины как
-     * «желаемые», чтобы не снять их до того, как домены отресолвятся. */
+    /* Пока идёт первый проход, держим восстановленные из кэша IP как
+     * «желаемые», чтобы не снять их до того, как домены отресолвятся.
+     * СЕТИ сюда не входят: они берутся из файла буквально и не требуют
+     * резолва — удалённая из списка сеть должна сниматься сразу, иначе
+     * записи живут в ipset до ручной чистки (cache_warm их «защищал»). */
     if (v->cache_warm) {
         for (i = 0; i < v->ntrack && ndes < VA_TRACK; i++) {
             int j, dup = 0;
@@ -1056,13 +1059,6 @@ int va_refresh(vpn_always *v, const susanin_config *cfg)
                 if (!strcmp(desired[j], v->track[i])) { dup = 1; break; }
             if (!dup)
                 snprintf(desired[ndes++], 16, "%s", v->track[i]);
-        }
-        for (i = 0; i < v->ntracknet && ndesn < VA_TRACK; i++) {
-            int j, dup = 0;
-            for (j = 0; j < ndesn; j++)
-                if (!strcmp(desired_net[j], v->tracknet[i])) { dup = 1; break; }
-            if (!dup)
-                snprintf(desired_net[ndesn++], 40, "%s", v->tracknet[i]);
         }
     }
 

@@ -879,6 +879,26 @@ dns_lan_rules() {
     esac
     _n=0
     _err=""
+    # DoQ (DNS-over-QUIC, RFC 9250) клиентов не перехватываем: это не DNS, а
+    # наш DNAT увёл бы handshake в форвардер. Пропускаем QUIC Initial мимо
+    # DNAT. Фильтр по сигнатуре: long header (старшие биты) + версия v1.
+    # xt_u32 может быть не загружен — пробуем подгрузить из дерева NDM; если
+    # модуля нет, правило просто не ставим (поведение как без байпаса).
+    _quic_ok=0
+    for _m in /lib/modules/*/xt_u32.ko; do
+        [ -f "$_m" ] || continue
+        insmod "$_m" 2>/dev/null || true
+        break
+    done
+    if "ipt" -t nat -N SUSANIN_U32PROBE 2>/dev/null; then
+        if "ipt" -t nat -A SUSANIN_U32PROBE -p udp --dport 53 \
+                -m u32 --u32 "0>>22&0x3C@8 & 0xC0FFFFFF = 0xC0000000 && 0>>22&0x3C@12 & 0xFF000000 = 0x01000000" \
+                -j RETURN >/dev/null 2>&1; then
+            _quic_ok=1
+        fi
+        "ipt" -t nat -F SUSANIN_U32PROBE >/dev/null 2>&1 || true
+        "ipt" -t nat -X SUSANIN_U32PROBE >/dev/null 2>&1 || true
+    fi
     for _i in $_ifaces; do
         # Приватные назначения не перехватываем: RETURN должен стоять выше DNAT.
         for _net in $DNS_LAN_PRIVATE; do
@@ -886,6 +906,11 @@ dns_lan_rules() {
             "ipt" -t nat -A "$DNS_LAN_CHAIN" -i "$_i" -p udp --dport 53 \
                 -d "$_net" -j RETURN >/dev/null 2>&1 || true
         done
+        if [ "$_quic_ok" = "1" ]; then
+            "ipt" -t nat -A "$DNS_LAN_CHAIN" -i "$_i" -p udp --dport 53 \
+                -m u32 --u32 "0>>22&0x3C@8 & 0xC0FFFFFF = 0xC0000000 && 0>>22&0x3C@12 & 0xFF000000 = 0x01000000" \
+                -j RETURN >/dev/null 2>&1 || true
+        fi
         if _msg=$("ipt" -t nat -A "$DNS_LAN_CHAIN" -i "$_i" -p udp --dport 53 \
                 -j DNAT --to-destination "$_dst" 2>&1); then
             _n=$((_n + 1))
