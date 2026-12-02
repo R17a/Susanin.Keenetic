@@ -907,8 +907,16 @@ dns_lan_rules() {
                 -d "$_net" -j RETURN >/dev/null 2>&1 || true
         done
         if [ "$_quic_ok" = "1" ]; then
+            # QUIC v1 (включая 0-RTT/Handshake/Retry: маска не смотрит на тип),
+            # QUIC v2 и Version Negotiation/grease (0xff0000xx).
             "ipt" -t nat -A "$DNS_LAN_CHAIN" -i "$_i" -p udp --dport 53 \
                 -m u32 --u32 "0>>22&0x3C@8 & 0xC0FFFFFF = 0xC0000000 && 0>>22&0x3C@12 & 0xFF000000 = 0x01000000" \
+                -j RETURN >/dev/null 2>&1 || true
+            "ipt" -t nat -A "$DNS_LAN_CHAIN" -i "$_i" -p udp --dport 53 \
+                -m u32 --u32 "0>>22&0x3C@8 & 0xC0FFFFFF = 0xC06B3343 && 0>>22&0x3C@12 & 0xFF000000 = 0xCF000000" \
+                -j RETURN >/dev/null 2>&1 || true
+            "ipt" -t nat -A "$DNS_LAN_CHAIN" -i "$_i" -p udp --dport 53 \
+                -m u32 --u32 "0>>22&0x3C@8 & 0xC0FFFFFF = 0xC0FF0000" \
                 -j RETURN >/dev/null 2>&1 || true
         fi
         if _msg=$("ipt" -t nat -A "$DNS_LAN_CHAIN" -i "$_i" -p udp --dport 53 \
