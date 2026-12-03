@@ -1463,17 +1463,25 @@ static void promote_test(classifier_ctx *ctx, const ct_flow *f, time_t now,
             {
                 /* «Прямой отвечает» — только если рукопожатие доводится до
                  * ответа сервера: при блокировке по имени SYN проходит, а TLS
-                 * рвётся, и голый connect() врал в пользу прямого пути. */
+                 * рвётся, и голый connect() врал в пользу прямого пути.
+                 * Если имя для 443 неизвестно, TLS-пробу не поставить, а
+                 * голый TCP — не доказательство: такой адрес оставался на
+                 * прямом пути навсегда (страница висит). Считаем путь не
+                 * подтверждённым и учим адрес; для прочих портов голый TCP
+                 * остаётся допустимой проверкой. */
                 char rsni[DNS_DOMAIN_MAX];
                 int alive;
                 rsni[0] = '\0';
                 if (f->dport == 443)
                     (void)dns_sniff_domain_of(f->dst, rsni, sizeof(rsni));
-                alive = rsni[0]
-                            ? health_probe_tls_direct(f->dst, f->dport, rsni,
-                                                      DIRECT_PROBE_MS)
-                            : health_probe_tcp_direct(f->dst, f->dport,
-                                                      DIRECT_PROBE_MS);
+                if (rsni[0])
+                    alive = health_probe_tls_direct(f->dst, f->dport, rsni,
+                                                    DIRECT_PROBE_MS);
+                else if (f->dport == 443)
+                    alive = 0;      /* имя неизвестно — не подтверждаем прямой */
+                else
+                    alive = health_probe_tcp_direct(f->dst, f->dport,
+                                                    DIRECT_PROBE_MS);
                 if (alive) {
                     dok_add(f->dst, now, DOK_TTL_OK);
                     slogf(SL_INFO, "AUTO-SUSANIN: %s skip %s -> %s:%u (прямой путь отвечает)",
