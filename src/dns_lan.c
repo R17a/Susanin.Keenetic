@@ -1171,8 +1171,21 @@ static void dl_drain_clients(void)
         if (q[2] & 0x80) {
             /* ответ на прямой запрос — сопоставить и отдать клиенту */
             p = dl_pend_find(q, n, NULL);
-            if (p && p->state == 2)
-                dl_pend_done(p, q, n);
+            if (p && p->state == 2) {
+                if (dl_a_subst(q, n)) {
+                    /* Прямой upstream отдал подмену (127.x/0.0.0.0): отдавать
+                     * её клиенту нельзя — адрес заведомо нерабочий, браузер
+                     * просто повиснет. Раньше подмена проверялась только на
+                     * локальном и туннельном путях, а фолбэк проходил как есть. */
+                    char nm[96];
+                    g_q_fail++;
+                    dl_name_fmt(nm, sizeof(nm), p->name);
+                    dl_warn("прямой ответ подменён (127/0.0.0.0) — SERVFAIL клиенту (%s)", nm);
+                    dl_pend_fail(p, 2);
+                } else {
+                    dl_pend_done(p, q, n);
+                }
+            }
             continue;
         }
         if (dl_quic(q, n)) {
