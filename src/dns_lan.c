@@ -129,6 +129,7 @@ static dl_pend g_pend[DNS_LAN_PEND];
 static unsigned long g_q_total, g_q_cache, g_q_local, g_q_tunnel, g_q_direct;
 static unsigned long g_q_fail, g_q_escalate;
 static unsigned long g_q_junk;
+static unsigned long g_q_subst;   /* ушли в туннель по памяти подмены */
 
 #define DL_VIA_SOCKS  0
 #define DL_VIA_IFACE  1
@@ -175,6 +176,7 @@ static void dl_stats_reset(void)
 {
     g_q_total = g_q_cache = g_q_local = g_q_tunnel = g_q_direct = 0;
     g_q_fail = g_q_escalate = g_q_junk = 0;
+    g_q_subst = 0;
 }
 
 /* Редкий WARN: причины отказа, чтобы не гадать по «нет ответа». */
@@ -1152,6 +1154,55 @@ static dl_pend *dl_pend_find(const unsigned char *msg, int n,
     return NULL;
 }
 
+/* --- память подмены -------------------------------------------------------
+ * Если провайдер уже отдавал для домена 127.x/0.0.0.0, следующий запрос
+ * уходит сразу в туннель: локальный резолвер опрашивать незачем, это
+ * экономит один round-trip. Запись живёт час и продлевается при повторе;
+ * таблица маленькая и вытесняется по кругу. */
+#define DL_SUBST_MAX 64
+#define DL_SUBST_TTL 3600
+
+static struct {
+    char name[256];
+    time_t until;
+} g_subst[DL_SUBST_MAX];
+static int g_subst_next;
+
+static int dl_subst_known(const char *name, time_t now)
+{
+    int i;
+    if (!name || !name[0])
+        return 0;
+    for (i = 0; i < DL_SUBST_MAX; i++)
+        if (g_subst[i].until > now && !strcmp(g_subst[i].name, name)) {
+            g_subst[i].until = now + DL_SUBST_TTL;   /* продлить */
+            return 1;
+        }
+    return 0;
+}
+
+static void dl_subst_add(const char *name, time_t now)
+{
+    int i;
+    if (!name || !name[0])
+        return;
+    for (i = 0; i < DL_SUBST_MAX; i++)
+        if (!strcmp(g_subst[i].name, name)) {
+            g_subst[i].until = now + DL_SUBST_TTL;
+            return;
+        }
+    for (i = 0; i < DL_SUBST_MAX; i++)
+        if (g_subst[i].until <= now) {
+            snprintf(g_subst[i].name, sizeof(g_subst[i].name), "%s", name);
+            g_subst[i].until = now + DL_SUBST_TTL;
+            return;
+        }
+    i = g_subst_next;
+    g_subst_next = (g_subst_next + 1) % DL_SUBST_MAX;
+    snprintf(g_subst[i].name, sizeof(g_subst[i].name), "%s", name);
+    g_subst[i].until = now + DL_SUBST_TTL;
+}
+
 /* Разобрать входящие пакеты и продвинуть запросы по шагам. */
 static void dl_drain_clients(void)
 {
@@ -1228,9 +1279,12 @@ static void dl_drain_clients(void)
         p->born_ms = dl_now_ms();
         snprintf(p->key, sizeof(p->key), "%s", key);
         snprintf(p->name, sizeof(p->name), "%s", name);
-        if (g_cfg->dns_lan_smart && g_loc_fd >= 0) {
+        if (g_cfg->dns_lan_smart && g_loc_fd >= 0 &&
+            !dl_subst_known(p->name, time(NULL))) {
             dl_pend_send_local(p);   /* быстро: локальный резолвер */
         } else {
+            if (g_cfg->dns_lan_smart && g_loc_fd >= 0)
+                g_q_subst++;         /* домен уже подменялся — сразу в туннель */
             dl_pend_send_tunnel(p);
         }
     }
@@ -1262,6 +1316,7 @@ static void dl_drain_local(void)
         } else {
             /* подмена/пусто: эскалируем в туннель */
             g_q_escalate++;
+            dl_subst_add(p->name, time(NULL));   /* запомним: локальный путь врёт */
             p->esc_sub = 1;     /* признак: ответ был подменён, а не «молчал» */
             dl_pend_send_tunnel(p);
         }
@@ -1852,13 +1907,14 @@ int dns_lan_stats(char *out, size_t n)
     if (!out || n == 0)
         return 0;
     snprintf(out, n, "listen=%d via=%s upstreams=%d queries=%lu cached=%lu "
-             "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu junk=%lu "
-             "pend=%d",
+             "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu "
+             "subst=%lu junk=%lu pend=%d",
              g_fd >= 0 ? DNS_LAN_PORT : 0,
              g_mode == DL_VIA_SOCKS ? "socks-tcp" :
              g_mode == DL_VIA_IFACE ? g_tun_name : "direct",
              g_up_n, g_q_total, g_q_cache, g_q_local, g_q_escalate,
-             g_q_tunnel, g_q_direct, g_q_fail, g_q_junk, dns_lan_pending());
+             g_q_tunnel, g_q_direct, g_q_fail, g_q_subst, g_q_junk,
+             dns_lan_pending());
     return (int)g_q_total;
 }
 
