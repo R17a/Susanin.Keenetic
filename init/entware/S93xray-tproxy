@@ -41,6 +41,15 @@ xray_pid() {
 }
 
 start() {
+    # Xray — второй, альтернативный egress (tproxy). При egress_type=ay он не
+    # нужен: правил на $PORT нет, а бинарь на 30 МБ занимает 20–30 МБ памяти
+    # (на 124 МБ это заметно). Пустой egress_type (старые конфиги) — стартуем
+    # как раньше: режим мог задаваться иначе.
+    _eg=$(sed -n "s/^[[:space:]]*egress_type[[:space:]]*=[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1/p" /opt/susanin/etc/susanin.conf 2>/dev/null | tail -n1)
+    if [ -n "$_eg" ] && [ "$_eg" != "tproxy" ]; then
+        echo "xray-tproxy: egress_type=$_eg — Xray нужен только для tproxy, пропуск"
+        return 0
+    fi
     [ -x "$XRAY" ] && [ -f "$XCFG" ] || { echo "xray-tproxy: нет Xray/конфига — пропуск"; return 0; }
     mkdir -p /opt/susanin/var
     # Лог Xray в tmpfs (/tmp) — это отнятая у системы память:

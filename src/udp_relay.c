@@ -540,6 +540,15 @@ int udp_relay_start(const susanin_config *cfg)
 {
     if (!cfg->udp_relay)
         return 0;
+    /* Релей нужен только tproxy-egress: он принимает помеченный TPROXY-UDP и
+     * несёт его в SOCKS5 UDP ASSOCIATE к локальному Xray. В AY-режиме UDP идёт
+     * через tun, Xray не слушает — работник только жёг бы циклы на неудачных
+     * ASSOCIATE и спамил журнал паузами. */
+    if (strcmp(cfg->egress_type, "tproxy") != 0) {
+        if (g_active || g_pid > 0)
+            udp_relay_stop();       /* режим сменили reload-ом — погасить */
+        return 0;
+    }
     if (g_pid > 0)
         return (int)g_pid;
 
