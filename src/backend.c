@@ -4,6 +4,7 @@
 #include "log.h"
 
 #include <fcntl.h>
+#include <dirent.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -15,6 +16,9 @@
 #include <pwd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+
+/* Кто держит ipset/xtables (определение ниже): нужен из общих таймаутов. */
+static void bt_log_lock_holders(void);
 
 /* Resolve an external tool via the standard Entware/usr search path.
  * Returns 0 with the absolute path in out, or -1 with the bare name
@@ -153,6 +157,7 @@ static int run_argv_to(char *const argv[], int timeout_ms)
             (void)waitpid(pid, &st, 0);
             slogf(SL_WARN, "команда '%s' не уложилась в %d мс — прервана",
                   argv_logline(cl, sizeof(cl), argv), timeout_ms);
+            bt_log_lock_holders();
             return -1;
         }
         wait_yield(10);
@@ -182,8 +187,11 @@ static int run_argv(char *const argv[])
 
 #define BT_PATH "/tmp/susanin-ipset.batch"
 #define BT_MAX (1024 * 1024)
-/* Пауза после зависания restore и потолок её удвоения: 30 с … 10 мин. */
-#define BT_HANG_PAUSE_MS     30000
+/* Пауза после зависания restore и потолок её удвоения. Первый срок короткий:
+ * чаще всего lock держит чужая короткая операция (NDM при пересборке NAT или
+ * наша же команда), и 30 с паузы означали полминуты без пинов; при повторах
+ * срок удваивается до потолка. */
+#define BT_HANG_PAUSE_MS     5000
 #define BT_HANG_PAUSE_MAX_MS 600000
 /* ipset принимает timeout не больше 2147483 с (INT_MAX/1000). Больше —
  * «Syntax error: ... is out of range» и падает ВСЯ пачка ipset restore;
@@ -302,8 +310,16 @@ static int bt_write_file(void)
  * завис (например, читает stdin, который не закрывается), ВСЕ последующие
  * вызовы ipset встают намертво, а вместе с ними и главный цикл агента: лог
  * замер, метки не ставились, туннель «умер». Поэтому любой
- * вызов ipset ограничен по времени и при таймауте убивается. */
-#define BT_RESTORE_TIMEOUT_MS 1500
+ * вызов ipset ограничен по времени и при таймауте убивается.
+ *
+ * Предел — не константа: ipset restore из ~3000 команд на этом CPU занимает
+ * ~0,4 с, но пачка растёт вместе с пинами (vpn_always), а система иногда
+ * подвисает на записи в журнал/флешку. Фиксированные 1500 мс убивали
+ * нормальный (не зависший) процесс, и пачка доливалась порциями по
+ * BT_RESUME_MAX — наборы подолгу оставались недополненными. Поэтому база
+ * 2000 мс плюс 1 мс на каждый КБ пачки, но не больше потолка. */
+#define BT_RESTORE_TIMEOUT_MS     2000
+#define BT_RESTORE_TIMEOUT_MAX_MS 15000
 #define BT_APPLY_TIMEOUT_MS   2000
 /* Предел поштучного применения (fallback, когда restore упал, а ipset жив):
  * не больше BT_FALLBACK_MAX команд и не дольше BT_FALLBACK_MS — иначе залп
@@ -312,9 +328,68 @@ static int bt_write_file(void)
 #define BT_FALLBACK_MS  10000
 /* Возврат сохранённой пачки после зависания: порция за проход. Остаток не
  * теряется — он остаётся в буфере и применяется следующим проходом, поэтому
- * порция сознательно небольшая: залп fork+exec замораживает главный цикл. */
-#define BT_RESUME_MAX 40
-#define BT_RESUME_MS  800
+ * порция сознательно небольшая: залп fork+exec замораживает главный цикл.
+ * 40 команд оказалось слишком мало: пачка в 100 КБ доливалась минутами, и всё
+ * это время пины vpn_always отсутствовали. 200 команд — это доли секунды. */
+#define BT_RESUME_MAX 200
+#define BT_RESUME_MS  2000
+
+/* Предел ожидания restore для текущей пачки (см. BT_RESTORE_TIMEOUT_MS). */
+static int bt_restore_limit(void)
+{
+    int ms = BT_RESTORE_TIMEOUT_MS + (int)(g_bt_len / 1024);
+
+    if (ms > BT_RESTORE_TIMEOUT_MAX_MS)
+        ms = BT_RESTORE_TIMEOUT_MAX_MS;
+    return ms;
+}
+
+/* Кто ещё держит ipset. На таймауте restore это единственный способ понять
+ * причину: ipset лочит наборы глобально, и «завис» обычно не наш процесс, а
+ * ожидание чужого (NDM при пересборке NAT, наша же команда, застрявшая на
+ * флешке). Пишем pid, состояние и командную строку — в журнале остаётся
+ * виновник, а не только факт таймаута. */
+static void bt_log_lock_holders(void)
+{
+    DIR *d = opendir("/proc");
+    struct dirent *de;
+    int shown = 0;
+
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL && shown < 5) {
+        char path[64], buf[192], st[8] = "?";
+        FILE *f;
+        int n, i;
+
+        if (de->d_name[0] < '0' || de->d_name[0] > '9')
+            continue;
+        snprintf(path, sizeof path, "/proc/%.12s/cmdline", de->d_name);
+        f = fopen(path, "r");
+        if (!f)
+            continue;
+        n = (int)fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        if (n <= 0)
+            continue;
+        buf[n] = '\0';
+        for (i = 0; i < n; i++)
+            if (buf[i] == '\0')
+                buf[i] = ' ';
+        if (!strstr(buf, "ipset") && !strstr(buf, "conntrack"))
+            continue;
+        snprintf(path, sizeof path, "/proc/%.12s/stat", de->d_name);
+        f = fopen(path, "r");
+        if (f) {
+            if (fscanf(f, "%*d %*s %7s", st) != 1)
+                snprintf(st, sizeof st, "?");
+            fclose(f);
+        }
+        slogf(SL_WARN, "ipset занят: pid=%s state=%s cmd=%s", de->d_name, st, buf);
+        shown++;
+    }
+    closedir(d);
+}
 
 /* Монотонные миллисекунды — для предела поштучного применения. */
 static long long bt_now_ms(void)
@@ -407,6 +482,7 @@ static int bt_run_restore(char *err, size_t errsz)
     {
         int waited = 0, st = 0;
         int done = 0, timedout = 0;
+        int limit = bt_restore_limit();
         while (!done) {
             char tmp[256];
             ssize_t r;
@@ -431,7 +507,7 @@ static int bt_run_restore(char *err, size_t errsz)
                 done = 1;
                 break;
             }
-            if (waited >= BT_RESTORE_TIMEOUT_MS) {
+            if (waited >= limit) {
                 kill(pid, SIGKILL);
                 waitpid(pid, NULL, 0);
                 timedout = 1;
@@ -623,7 +699,8 @@ static int bt_flush(void)
          * ожил ipset, значит недонесённое доедет, а батч вернётся сам. */
         slogf(SL_ERROR, "ipset restore завис (больше %d мс) — процесс убит, "
                         "батч на паузе, пачка (%zu байт) сохранена для повторной "
-                        "попытки", BT_RESTORE_TIMEOUT_MS, g_bt_len);
+                        "попытки", bt_restore_limit(), g_bt_len);
+        bt_log_lock_holders();
         unlink(BT_PATH);
         free(g_bt_orphan);
         g_bt_orphan = g_bt;
