@@ -403,3 +403,10 @@ russianpost.ru
 *.russianpost.ru
 qwenlm.ai
 *.qwenlm.ai
+# === Amazon: сайт и консоль AWS; aws.amazon.com режется на линии по SNI ===
+# TCP до CloudFront устанавливается, а TLS-рукопожатие с этим именем молчит;
+# docs./console./signin. при этом открываются напрямую. Статика AWS живёт на
+# общих edge-адресах CloudFront, поэтому зона и сам хост держатся в туннеле.
+aws.amazon.com
+*.amazon.com
+13.33.235.0/24
