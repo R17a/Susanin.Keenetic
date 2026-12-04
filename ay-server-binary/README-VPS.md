@@ -45,6 +45,28 @@ systemctl status susanin-tunnel-server
 journalctl -u susanin-tunnel-server -n 50 --no-pager
 ```
 
+### Docker
+
+```sh
+sudo sh install-vps.sh --docker
+```
+
+Образ собирается на самом сервере из статического бинарника (`FROM scratch`),
+внешний registry не нужен. Контейнер работает в сети хоста с `NET_ADMIN` и
+`/dev/net/tun`, поэтому tun-интерфейс создаётся в сети хоста, а NAT/MSS и
+dnsmasq настраиваются на нём же, как при обычной установке. Журнал службы —
+`docker logs -f susanin-tunnel-server`; ключ и конфиг остаются в `/etc/susanin`
+и переживают переустановку. Docker должен быть установлен заранее
+(`docker info` должен отвечать).
+
+### Установка из панели роутера
+
+В разделе «VPN / Egress → Susanin.Keenetic.AY» нажмите «Установить», укажите
+`адрес:порт` SSH, пароль root и, если нужно, «Установить в Docker». Роутер сам
+передаст этот набор, запустит установщик, прочитает ключ и заполнит
+`ay_server`/`ay_port`/`ay_key`, включит `egress_type=ay` и подключится.
+Пароль используется только для установки и не сохраняется.
+
 ### Параметры для роутера
 
 Установщик печатает ключ и адрес. В панели роутера:
@@ -112,6 +134,28 @@ systemctl status susanin-tunnel-server
 journalctl -u susanin-tunnel-server -n 50 --no-pager
 ```
 
+### Docker
+
+```sh
+sudo sh install-vps.sh --docker
+```
+
+The image is built on the server itself from the static binary (`FROM scratch`),
+so no external registry is needed. The container runs on the host network with
+`NET_ADMIN` and `/dev/net/tun`: the tun interface is created in the host network,
+and NAT/MSS and dnsmasq are configured on it exactly like the regular install.
+The service log is `docker logs -f susanin-tunnel-server`; the key and config
+stay in `/etc/susanin` and survive reinstalls. Docker must be installed in
+advance (`docker info` must respond).
+
+### Install from the router panel
+
+In the “VPN / Egress → Susanin.Keenetic.AY” section press “Install”, enter the
+SSH `address:port`, the root password and, if needed, “Install in Docker”. The
+router uploads this bundle, runs the installer, reads the key and fills
+`ay_server`/`ay_port`/`ay_key`, sets `egress_type=ay` and connects. The password
+is used only for the installation and is never stored.
+
 ### Router parameters
 
 The installer prints the key and the address. In the router panel:
@@ -177,6 +221,25 @@ sudo AY_LANG=zh sh install-vps.sh # 简体中文
 systemctl status susanin-tunnel-server
 journalctl -u susanin-tunnel-server -n 50 --no-pager
 ```
+
+### Docker
+
+```sh
+sudo sh install-vps.sh --docker
+```
+
+镜像在服务器上由静态二进制文件构建（`FROM scratch`），无需外部 registry。
+容器使用主机网络，带 `NET_ADMIN` 和 `/dev/net/tun`：tun 接口创建在主机网络中，
+NAT/MSS 和 dnsmasq 也配置在主机上，与普通安装相同。服务日志：
+`docker logs -f susanin-tunnel-server`；密钥和配置保存在 `/etc/susanin`，
+重装不会覆盖。需要预先安装 Docker（`docker info` 应有响应）。
+
+### 从路由器面板安装
+
+在“VPN / Egress → Susanin.Keenetic.AY”分区点击“安装”，填写 SSH
+`地址:端口`、root 密码，必要时勾选“安装到 Docker”。路由器会自行上传此安装包、
+运行安装脚本、读取密钥并填写 `ay_server`/`ay_port`/`ay_key`，设置
+`egress_type=ay` 并连接。密码仅用于安装，不会保存。
 
 ### 路由器参数
 

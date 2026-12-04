@@ -8,6 +8,7 @@
 #include "ops.h"
 #include "version.h"
 #include "web.h"
+#include "ay_install.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,9 @@ static void usage(void)
         "  susanin-agent reset <ip|domain>   (forget — синоним)\n"
         "  susanin-agent why <ip|domain>     (почему адрес идёт так: списки/наборы/кэш)\n"
         "  susanin-agent dnsprobe <домен> [сервер] [порт]  (проверка форвардера dns_lan)\n"
+        "  susanin-agent ay-install run     (установка AY на сервер: параметры — в\n"
+        "                                    var/ay-install/request, пишет веб-панель)\n"
+        "  susanin-agent ay-install status  (JSON состояния установки AY)\n"
         "  susanin-agent diag errors         (ERROR/WARN из лога агента)\n",
         SUSANIN_VERSION);
 }
@@ -277,6 +281,18 @@ int main(int argc, char **argv)
         /* без сервера — наш форвардер (5399), с сервером — обычный 53. */
         int port = argc > 4 ? atoi(argv[4]) : (argc > 3 ? 53 : 5399);
         return ops_dnsprobe(&cfg, nm, srv, port, 0);
+    }
+
+    /* Установка серверной части AY по SSH: запускает её веб-панель, но
+     * команда доступна и вручную (параметры — в var/ay-install/request). */
+    if (!strcmp(cmd, "ay-install")) {
+        const char *sub = argc > 2 ? argv[2] : "";
+        if (!strcmp(sub, "run"))
+            return ayi_run();
+        if (!strcmp(sub, "status"))
+            return ayi_print_status();
+        fprintf(stderr, "usage: susanin-agent ay-install {run|status}\n");
+        return 2;
     }
 
     if (!strcmp(cmd, "apply")) {

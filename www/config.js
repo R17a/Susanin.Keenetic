@@ -1448,6 +1448,278 @@
     else ayConnect();
   }
 
+  /* --- Установка AY на удалённый сервер (кнопка «Установить») ------------
+   *
+   * POST /api/ay/install запускает на роутере фоновую задачу (SSH на сервер,
+   * передача набора, install-vps.sh [--docker], запись настроек и SIGHUP), а
+   * панель опрашивает GET /api/ay/install: состояние, шаг, хвост журнала.
+   * Пароль живёт только в поле формы до нажатия «Установить»; в журнал и в
+   * состояние задачи он не попадает. Ключ сервера в ответе не отдаётся —
+   * задача сама пишет его в конфиг, панель показывает только «ключ задан». */
+
+  var AYI_URL = '/api/ay/install';
+  var AYI_POLL_MS = 1200;
+  var ayiEls = null;
+  var ayiTimer = null;
+  var ayiPolling = false;
+  var ayiT0 = 0;          /* начало нашей задачи: старые статусы игнорируем */
+  var ayiFinished = false;
+
+  function ayiParts() {
+    if (ayiEls) return ayiEls;
+    var root = $('ay-install');
+    if (!root) return null;
+    ayiEls = {
+      root: root,
+      addr: $('ay-install-addr'),
+      pass: $('ay-install-pass'),
+      docker: $('ay-install-docker'),
+      err: $('ay-install-err'),
+      log: $('ay-install-log'),
+      status: $('ay-install-status'),
+      cancel: $('ay-install-cancel'),
+      go: $('ay-install-go'),
+      close: $('ay-install-close')
+    };
+    return ayiEls;
+  }
+
+  /* Имя хоста без порта/скобок в нижнем регистре — проверка «тот же сервер». */
+  function ayiHost(s) {
+    s = String(s == null ? '' : s).trim().toLowerCase();
+    var m = s.match(/^\[([^\]]+)\](?::\d+)?$/);
+    if (m) return m[1];
+    m = s.match(/^([^:]+):\d+$/);
+    if (m) return m[1];
+    return s;
+  }
+
+  function ayiSameServer(a, b) {
+    var ha = ayiHost(a), hb = ayiHost(b);
+    return !!ha && ha === hb;
+  }
+
+  function ayiErr(msg) {
+    var e = ayiParts();
+    if (!e) return;
+    if (msg) { e.err.textContent = msg; e.err.hidden = false; }
+    else { e.err.textContent = ''; e.err.hidden = true; }
+  }
+
+  function ayiSetFormBusy(on) {
+    var e = ayiParts();
+    if (!e) return;
+    e.addr.disabled = !!on;
+    e.pass.disabled = !!on;
+    e.docker.disabled = !!on;
+    e.go.hidden = !!on;
+    e.cancel.textContent = on ? T('cfg.ay.install.close', 'Закрыть')
+                              : T('memo.cancel', 'Отмена');
+  }
+
+  function ayiShowLog(text) {
+    var e = ayiParts();
+    if (!e) return;
+    if (!text) { e.log.hidden = true; e.log.textContent = ''; return; }
+    e.log.hidden = false;
+    e.log.textContent = text;
+    e.log.scrollTop = e.log.scrollHeight;
+  }
+
+  function ayiStepText(step) {
+    var map = {
+      queued: T('cfg.ay.install.step.queued', 'подготовка…'),
+      precheck: T('cfg.ay.install.step.precheck', 'проверка набора на роутере…'),
+      ssh: T('cfg.ay.install.step.ssh', 'вход на сервер по SSH…'),
+      probe: T('cfg.ay.install.step.probe', 'проверка сервера (архитектура, Docker)…'),
+      upload: T('cfg.ay.install.step.upload', 'передача набора на сервер…'),
+      install: T('cfg.ay.install.step.install', 'установка на сервере…'),
+      collect: T('cfg.ay.install.step.collect', 'чтение ключа и проверка службы…'),
+      apply: T('cfg.ay.install.step.apply', 'настройка роутера…'),
+      done: T('cfg.ay.install.step.done', 'готово')
+    };
+    return map[step] || step || '';
+  }
+
+  function ayiStopPoll() {
+    if (ayiTimer !== null) { window.clearTimeout(ayiTimer); ayiTimer = null; }
+    ayiPolling = false;
+  }
+
+  function ayiSchedule() {
+    if (!ayiPolling) return;
+    ayiTimer = window.setTimeout(function () {
+      ayiTimer = null;
+      ayiPoll().then(ayiSchedule);
+    }, AYI_POLL_MS);
+  }
+
+  function ayiGet() {
+    return fetch(AYI_URL, { cache: 'no-store', headers: authHeaders() }).then(function (r) {
+      if (!r.ok) return ayFailResponse(r);
+      return r.json();
+    });
+  }
+
+  function ayiPoll() {
+    return ayiGet().then(function (st) {
+      if (!st) return;
+      if (st.state === 'running' || st.running) {
+        ayiSetFormBusy(true);
+        ayiErr('');
+        ayiParts().status.textContent = ayiStepText(st.step);
+        ayiShowLog(st.log || '');
+        return;
+      }
+      if (ayiFinished) return;
+      /* Итог предыдущей задачи не наш: started старше нашего запуска. */
+      if (st.started && ayiT0 && st.started < ayiT0 - 2) return;
+      if (st.state === 'ok') { ayiFinished = true; ayiStopPoll(); ayiOk(st); }
+      else if (st.state === 'error') { ayiFinished = true; ayiStopPoll(); ayiFailed(st); }
+      else if (st.state === 'idle' && ayiT0 &&
+               Math.floor(Date.now() / 1000) - ayiT0 > 20) {
+        ayiFinished = true;
+        ayiStopPoll();
+        ayiFailed({ message: T('cfg.ay.install.noStart',
+          'задача установки не запустилась — проверьте журнал веб-панели') });
+      }
+    }).catch(function (e) {
+      /* Сеть/токен: опрос не рвём, показываем текст и пробуем снова. */
+      ayiErr(e && e.message ? e.message : T('err.unknown', 'ошибка'));
+    });
+  }
+
+  function ayiOk(st) {
+    var e = ayiParts();
+    if (!e) return;
+    ayiSetFormBusy(true);
+    e.go.hidden = true;
+    e.cancel.textContent = T('cfg.ay.install.close', 'Закрыть');
+    e.status.textContent = T('cfg.ay.install.ok',
+      'Готово: служба установлена, настройки применены. Туннель подключается.');
+    ayiShowLog(st.log || '');
+    toast(T('cfg.ay.install.okToast', 'AY установлен и подключён'), true);
+    /* Поля AY и статус подключения перечитываем из агента; после перерисовки
+     * возвращаемся к разделу AY, чтобы результат был перед глазами. */
+    loadConfig().then(function () {
+      var g = document.querySelector('.cfg-group--ay');
+      if (g && g.scrollIntoView) g.scrollIntoView({ block: 'center' });
+    });
+  }
+
+  function ayiFailed(st) {
+    var e = ayiParts();
+    if (!e) return;
+    ayiSetFormBusy(false);
+    e.go.textContent = T('cfg.ay.install.retry', 'Повторить');
+    e.go.hidden = false;
+    e.status.textContent = '';
+    ayiErr((st && st.message) || T('cfg.ay.install.fail', 'установка не удалась'));
+    ayiShowLog(st && st.log ? st.log : '');
+  }
+
+  function ayiOpen() {
+    var e = ayiParts();
+    if (!e) return;
+    e.root.hidden = false;
+    e.pass.value = '';
+    e.addr.value = '';
+    e.docker.checked = false;
+    e.go.textContent = T('cfg.ay.install.go', 'Установить');
+    e.go.hidden = false;
+    ayiErr('');
+    ayiShowLog('');
+    e.status.textContent = '';
+    ayiFinished = false;
+    ayiT0 = 0;
+    ayiSetFormBusy(false);
+    /* Задача могла уже идти (запущена из другой вкладки) — показать прогресс. */
+    ayiGet().then(function (st) {
+      if (st && (st.state === 'running' || st.running)) {
+        ayiPolling = true;
+        ayiPoll().then(ayiSchedule);
+      }
+    }).catch(function () { /* статуса нет — просто форма */ });
+    e.addr.focus();
+  }
+
+  function ayiClose() {
+    var e = ayiParts();
+    if (e) e.root.hidden = true;
+    ayiStopPoll();
+    if (e) e.pass.value = '';
+  }
+
+  function ayiGo() {
+    var e = ayiParts();
+    if (!e || ayiPolling) return;
+    var addr = e.addr.value.trim();
+    var pass = e.pass.value;
+    var cur = ayInputs().server;          /* поле «Сервер (адрес/имя)» сейчас */
+    var saved = fileValue('ay_server');
+
+    ayiErr('');
+    if (!addr) {
+      ayiErr(T('cfg.ay.install.needAddr',
+        'Укажите адрес сервера и порт SSH (например 192.0.2.10:22)'));
+      return;
+    }
+    if (!pass) {
+      ayiErr(T('cfg.ay.install.needPass', 'Укажите пароль root на сервере'));
+      return;
+    }
+    if (ayiSameServer(addr, cur) || ayiSameServer(addr, saved)) {
+      ayiErr(T('cfg.ay.install.same',
+        'Такой сервер уже настроен в разделе AY — укажите другой адрес.'));
+      return;
+    }
+    ayiT0 = Math.floor(Date.now() / 1000);
+    ayiFinished = false;
+    ayiSetFormBusy(true);
+    e.status.textContent = T('cfg.ay.install.step.queued', 'подготовка…');
+    var b = new URLSearchParams();
+    b.append('addr', addr);
+    b.append('password', pass);
+    b.append('docker', e.docker.checked ? '1' : '0');
+    b.append('lang', (window.I18N && window.I18N.lang) || 'ru');
+    e.pass.value = '';                     /* пароль в DOM больше не держим */
+    fetch(AYI_URL, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/x-www-form-urlencoded' }),
+      body: b.toString()
+    }).then(function (r) {
+      if (!r.ok) return ayFailResponse(r);
+      return r.json();
+    }).then(function (res) {
+      if (res && res.ok === false)
+        throw new Error((res && res.error) || T('err.unknown', 'ошибка'));
+      ayiPolling = true;
+      ayiPoll().then(ayiSchedule);
+    }).catch(function (err) {
+      ayiSetFormBusy(false);
+      ayiErr(err && err.message ? err.message : T('err.unknown', 'ошибка'));
+    });
+  }
+
+  (function ayiBind() {
+    var e = ayiParts();
+    if (!e) return;
+    e.go.onclick = ayiGo;
+    e.cancel.onclick = ayiClose;
+    e.close.onclick = ayiClose;
+    e.root.addEventListener('click', function (ev) {
+      if (ev.target === e.root) ayiClose();
+    });
+    e.addr.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); ayiGo(); }
+    });
+    e.pass.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); ayiGo(); }
+    });
+  })();
+
+  function ayInstallOpen() { ayiOpen(); }
+
   /* Закладка со своим готовым блоком (view): блок живёт в index.html, при
    * смене закладки возвращается в скрытый контейнер, чтобы не потерять обработчики. */
   var statusEl = $('view-status');
@@ -1534,7 +1806,22 @@
     if (g.title) {
       var gt = document.createElement('div');
       gt.className = 'cfg-group-title';
-      gt.textContent = groupLabel(tab, g);
+      var gtLabel = document.createElement('span');
+      gtLabel.className = 'cfg-group-name';
+      gtLabel.textContent = groupLabel(tab, g);
+      gt.appendChild(gtLabel);
+      /* Рядом с заголовком «Susanin.Keenetic.AY» — кнопка установки службы
+       * на удалённый сервер (по SSH, по желанию — в Docker). */
+      if (g.ay) {
+        var inst = document.createElement('button');
+        inst.type = 'button';
+        inst.className = 'btn btn-sm btn-outline cfg-ay-install';
+        inst.textContent = T('cfg.ay.install', 'Установить');
+        inst.title = T('cfg.ay.install.tip',
+          'Установить службу AY на удалённый сервер по SSH');
+        inst.onclick = ayInstallOpen;
+        gt.appendChild(inst);
+      }
       group.appendChild(gt);
     }
     g.fields.forEach(function (fld) { group.appendChild(fieldRow(fld)); });

@@ -10,6 +10,8 @@
  *   POST /api/config  — правка существующих ключей (form-urlencoded)
  *   GET  /api/ay      — состояние клиента AY (connected/connecting/offline)
  *   POST /api/ay      — state=connect|disconnect (кнопка «Подключиться»)
+ *   GET  /api/ay/install  — состояние установки AY на удалённый сервер
+ *   POST /api/ay/install  — addr=host:порт, password=…, docker=0|1, lang=ru|en|zh
  *   GET /api/list?name=vpn_always|vpn_never — содержимое списка (read-only)
  *   GET /<path>       — статика из SUSANIN_WWW_ROOT
  * По умолчанию Web выключен (web_enable=0). Не трогаем чужие конфиги/порты. */
@@ -17,6 +19,7 @@
 #define _GNU_SOURCE
 #include "web.h"
 #include "ay_client.h"
+#include "ay_install.h"
 #include "ay_transport.h"
 #include "ops.h"
 #include "log.h"
@@ -1432,6 +1435,35 @@ static void handle_action(int fd, const susanin_config *cfg, const char *target,
         return;
     }
 
+    /* Установка серверной части AY на удалённый сервер (кнопка «Установить»).
+     * Запрос только запускает фоновый процесс; панель опрашивает
+     * GET /api/ay/install. Пароль не логируется и в argv не попадает. */
+    if (!strcmp(target, "/api/ay/install")) {
+        char addr[192] = "", pwd[256] = "", lang[8] = "", dock[8] = "";
+        char err[400];
+        int docker;
+
+        if (!ay_transport_available()) {
+            json_err(fd, "транспорт AY не входит в эту сборку");
+            return;
+        }
+        form_get(body, "addr", addr, sizeof addr);
+        form_get(body, "password", pwd, sizeof pwd);
+        form_get(body, "docker", dock, sizeof dock);
+        form_get(body, "lang", lang, sizeof lang);
+        docker = !strcmp(dock, "1");
+        if (!addr[0]) {
+            json_err(fd, "укажите адрес сервера (host:порт)");
+            return;
+        }
+        if (ayi_start(cfg, addr, pwd, docker, lang, err, sizeof err) != 0) {
+            json_err(fd, err);
+            return;
+        }
+        json_ok(fd, "\"action\":\"ay-install\",\"started\":1");
+        return;
+    }
+
     if (!strcmp(target, "/api/reset") || !strcmp(target, "/api/forget")) {
         if (!form_get(body, "ip", a, sizeof(a)) || !a[0]) { json_err(fd, "value required"); return; }
         ops_reset(cfg, a);
@@ -1750,6 +1782,18 @@ static void handle_conn(int fd, const susanin_config *cfg_in)
 
     if (!strcmp(target, "/api/ay")) {
         serve_ay_status(fd, cfg, head_only);
+        return;
+    }
+    if (!strcmp(target, "/api/ay/install")) {
+        char *jb = malloc(MAX_BODY);
+        if (!jb) {
+            reply_text(fd, 500, "oom", head_only);
+            return;
+        }
+        if (ayi_status_json(jb, MAX_BODY) != 0)
+            snprintf(jb, MAX_BODY, "{\"ok\":false,\"error\":\"status unavailable\"}");
+        reply(fd, 200, "application/json; charset=utf-8", jb, strlen(jb), head_only);
+        free(jb);
         return;
     }
     if (!strcmp(target, "/api/status")) {

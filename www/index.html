@@ -145,6 +145,42 @@
   </div>
 </div>
 
+<div id="ay-install" class="modal" hidden>
+  <div class="modal-card modal-card--install">
+    <div class="modal-head">
+      <h3 data-i18n="cfg.ay.install.title">Установка Susanin.Keenetic.AY на сервер</h3>
+      <button id="ay-install-close" class="btn-icon" title="Закрыть" data-i18n-title="memo.close">×</button>
+    </div>
+    <p class="muted ay-install-hint" data-i18n-html="cfg.ay.install.hint.html">
+      Роутер подключится к серверу по SSH, поставит на него службу AY и сам
+      заполнит раздел «Susanin.Keenetic.AY». Пароль нужен только для установки
+      и в настройках не сохраняется.
+    </p>
+    <div class="ay-install-form">
+      <label class="ay-field">
+        <span data-i18n="cfg.ay.install.addr">Адрес:порт (SSH)</span>
+        <input id="ay-install-addr" placeholder="192.0.2.10:22" autocomplete="off"
+               spellcheck="false" autocapitalize="off">
+      </label>
+      <label class="ay-field">
+        <span data-i18n="cfg.ay.install.pass">Пароль root</span>
+        <input id="ay-install-pass" type="password" autocomplete="new-password">
+      </label>
+      <label class="ay-check">
+        <input id="ay-install-docker" type="checkbox">
+        <span data-i18n="cfg.ay.install.docker">Установить в Docker</span>
+      </label>
+      <div id="ay-install-err" class="cfg-ay-err err" hidden></div>
+      <pre id="ay-install-log" class="log ay-install-log" hidden></pre>
+      <div class="modal-actions">
+        <span id="ay-install-status" class="muted ay-install-status"></span>
+        <button id="ay-install-cancel" class="btn btn-outline" data-i18n="memo.cancel">Отмена</button>
+        <button id="ay-install-go" class="btn" data-i18n="cfg.ay.install.go">Установить</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
 <script src="config.js"></script>
