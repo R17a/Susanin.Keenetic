@@ -29,7 +29,7 @@
   "cfg.ay.install.docker": "Install in Docker",
   "cfg.ay.install.fail": "installation failed",
   "cfg.ay.install.go": "Install",
-  "cfg.ay.install.hint.html": "The router will connect to the server over SSH, install the AY service and fill the Susanin.Keenetic.AY section itself. The password is used only for installation and is not stored in the settings. The server must run Ubuntu/Debian x86-64; for a Docker install Docker must already be present on the server.",
+  "cfg.ay.install.hint.html": "The router will connect to the server over SSH, install the AY service and fill the Susanin.Keenetic.AY section itself. The password is used only for installation and is not stored in the settings. The server is Linux x86-64: Debian/Ubuntu, Fedora/Rocky/Alma/CentOS, Arch (the installer pulls dependencies). Docker — if it is already installed on the server.",
   "cfg.ay.install.needAddr": "Enter the server address and SSH port (e.g. 192.0.2.10:22)",
   "cfg.ay.install.needPass": "Enter the root password on the server",
   "cfg.ay.install.noStart": "the installation task did not start — check the web panel log",

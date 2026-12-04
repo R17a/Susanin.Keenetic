@@ -940,6 +940,7 @@ static int do_install(struct ayi_state *st, const char *password, const char *la
 {
     char host[192], cmdbuf[512], out[2048];
     char arch[32] = "", key[160] = "", portbuf[16] = "", statebuf[32] = "";
+    char pm[64] = "";
     char errm[AYI_MSG_MAX];
     int rc, docker = st->docker, tunnel_port = 5004;
 
@@ -974,11 +975,12 @@ static int do_install(struct ayi_state *st, const char *password, const char *la
             return fail(st, "вход выполнен не под root — установка невозможна");
     }
 
-    /* 3. Что за сервер: архитектура, apt/systemd, docker. */
+    /* 3. Что за сервер: архитектура, пакетный менеджер, systemd, docker. */
     set_step(st, "probe", "");
     snprintf(cmdbuf, sizeof cmdbuf,
              "echo AYI_ARCH=$(uname -m); "
-             "echo AYI_APT=$(command -v apt-get >/dev/null 2>&1 && echo 1 || echo 0); "
+             "echo AYI_PM=$(command -v apt-get || command -v dnf || command -v yum "
+             "|| command -v pacman || command -v zypper || command -v apk); "
              "echo AYI_SYSTEMD=$(command -v systemctl >/dev/null 2>&1 && echo 1 || echo 0); "
              "echo AYI_DOCKER=$(command -v docker >/dev/null 2>&1 && echo 1 || echo 0); "
              "echo AYI_DOCKER_OK=$(docker info >/dev/null 2>&1 && echo 1 || echo 0)");
@@ -999,9 +1001,10 @@ static int do_install(struct ayi_state *st, const char *password, const char *la
         if (strstr(out, "AYI_DOCKER_OK=1") == NULL)
             return fail(st, "Docker установлен, но демон не отвечает (docker info)");
     } else {
-        if (strstr(out, "AYI_APT=1") == NULL)
-            return fail(st, "на сервере нет apt-get: готовый установщик AY "
-                            "рассчитан на Ubuntu/Debian");
+        if (pick(out, "AYI_PM=", pm, sizeof pm) != 0)
+            return fail(st, "на сервере нет пакетного менеджера "
+                            "(apt/dnf/yum/pacman/zypper/apk): установите "
+                            "iptables, iproute2, procps и dnsmasq вручную");
         if (strstr(out, "AYI_SYSTEMD=1") == NULL)
             return fail(st, "на сервере нет systemd: выберите установку в Docker");
     }

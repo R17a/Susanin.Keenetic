@@ -1,23 +1,24 @@
-# Susanin AY — server for Ubuntu (x86-64)
+# Susanin AY — server for Linux (x86-64)
 
 **Русский** · [English](#english) · [简体中文](#简体中文)
 
 ## Русский
 
-Готовый статический бинарник сервера туннеля и установщик под Ubuntu (x86-64).
+Готовый статический бинарник сервера туннеля и установщик для Linux (x86-64).
 Исходных кодов в комплекте нет — только исполняемый файл и скрипты установки.
 
 ### Платформа
 
-Комплект собран для Ubuntu x86-64: установщик ставит пакеты через `apt`,
-настраивает `systemd`-юнит и `dnsmasq`, вызывает `iptables`/`ip`/`sysctl`.
-На других системах (Alpine, RHEL, OpenWrt, arm64 и т.п.) он не рассчитан —
-для них нужна отдельная сборка.
+Бинарник статический и работает на любом Linux x86-64. Установщик сам подбирает
+пакетный менеджер: `apt` (Debian/Ubuntu), `dnf`/`yum` (Fedora/Rocky/Alma/
+CentOS/RHEL), `pacman` (Arch), `zypper` (openSUSE), `apk` (Alpine); служба
+ставится через `systemd`, а на системах без `systemd` — в Docker. Для других
+архитектур (arm64 и т.п.) нужна отдельная сборка.
 
 ### Состав
 
-- `build/susanin-tunnel-server.x86_64` — статический бинарник (Ubuntu x86-64);
-- `install-vps.sh` — установка на VPS/VDI с Ubuntu (язык вывода: русский,
+- `build/susanin-tunnel-server.x86_64` — статический бинарник (Linux x86-64);
+- `install-vps.sh` — установка на VPS/VDI с Linux (Debian/Ubuntu, Fedora/Rocky/Alma/CentOS, Arch, openSUSE; язык вывода: русский,
   английский, упрощённый китайский; выбирается по `LANG`/`LC_ALL`, по умолчанию
   английский, переопределяется `AY_LANG=ru|en|zh`);
 - `server/config/tunnel-server.conf.example` — пример конфигурации;
@@ -94,19 +95,21 @@ DNS клиентов LAN при `dns_lan=1` и `dns_lan_via=ay` идёт на `1
 
 ## English
 
-A ready-to-run static tunnel server binary and installer for Ubuntu (x86-64).
+A ready-to-run static tunnel server binary and installer for Linux (x86-64).
 No source code is included — only the executable and installation scripts.
 
 ### Platform
 
-Built for Ubuntu x86-64: the installer uses `apt`, sets up a `systemd` unit and
-`dnsmasq`, and calls `iptables`/`ip`/`sysctl`. It is not intended for other
-systems (Alpine, RHEL, OpenWrt, arm64, etc.) — build separately for those.
+The binary is static and runs on any Linux x86-64. The installer detects the
+package manager: `apt` (Debian/Ubuntu), `dnf`/`yum` (Fedora/Rocky/Alma/CentOS/
+RHEL), `pacman` (Arch), `zypper` (openSUSE), `apk` (Alpine); the service runs
+under `systemd` or, without systemd, in Docker. Other architectures (arm64 etc.)
+need a separate build.
 
 ### Contents
 
-- `build/susanin-tunnel-server.x86_64` — static binary (Ubuntu x86-64);
-- `install-vps.sh` — installation on a VPS/VDI with Ubuntu (output language:
+- `build/susanin-tunnel-server.x86_64` — static binary (Linux x86-64);
+- `install-vps.sh` — installation on a VPS/VDI with Linux (Debian/Ubuntu, Fedora/Rocky/Alma/CentOS, Arch, openSUSE; output language:
   Russian, English, Simplified Chinese; detected from `LANG`/`LC_ALL`, English
   by default, override with `AY_LANG=ru|en|zh`);
 - `server/config/tunnel-server.conf.example` — configuration example;
@@ -183,19 +186,20 @@ The installer sets up NAT/MSS for traffic from `10.23.0.0/24`.
 
 ## 简体中文
 
-适用于 Ubuntu (x86-64) 的隧道服务器静态二进制文件和安装脚本。
+适用于 Linux (x86-64) 的隧道服务器静态二进制文件和安装脚本。
 安装包中不包含源代码，只有可执行文件和安装脚本。
 
 ### 平台
 
-为 Ubuntu x86-64 构建：安装脚本通过 `apt` 安装依赖，配置 `systemd` 服务和
-`dnsmasq`，并调用 `iptables`/`ip`/`sysctl`。不支持其他系统（Alpine、RHEL、
-OpenWrt、arm64 等）——如需使用请单独构建。
+二进制为静态链接，可在任意 Linux x86-64 上运行。安装脚本会自动识别包管理器：
+`apt`（Debian/Ubuntu）、`dnf`/`yum`（Fedora/Rocky/Alma/CentOS/RHEL）、
+`pacman`（Arch）、`zypper`（openSUSE）、`apk`（Alpine）；服务使用 `systemd`，
+无 systemd 的系统可安装到 Docker。其他架构（arm64 等）需单独构建。
 
 ### 内容
 
-- `build/susanin-tunnel-server.x86_64` — 静态二进制文件（Ubuntu x86-64）；
-- `install-vps.sh` — 在 Ubuntu 的 VPS/VDI 上安装（输出语言：俄语、英语、
+- `build/susanin-tunnel-server.x86_64` — 静态二进制文件（Linux x86-64）；
+- `install-vps.sh` — 在 Linux 的 VPS/VDI 上安装（Debian/Ubuntu、Fedora/Rocky/Alma/CentOS、Arch、openSUSE；输出语言：俄语、英语、
   简体中文；根据 `LANG`/`LC_ALL` 自动选择，默认英语，可用 `AY_LANG=ru|en|zh`
   指定）；
 - `server/config/tunnel-server.conf.example` — 配置示例；

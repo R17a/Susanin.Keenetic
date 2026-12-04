@@ -1,5 +1,5 @@
 #!/bin/sh
-# install-vps.sh — сервер туннеля Susanin.Keenetic.AY для Ubuntu (x86-64).
+# install-vps.sh — сервер туннеля Susanin.Keenetic.AY для Linux (x86-64).
 #
 # Язык вывода: русский / English / 简体中文. Выбирается автоматически по
 # LANG/LC_ALL, по умолчанию — English. Переопределить: AY_LANG=ru|en|zh.
@@ -11,6 +11,12 @@
 # 输出语言：俄语 / 英语 / 简体中文。根据 LANG/LC_ALL 自动选择，默认英语。
 # 可用 AY_LANG=ru|en|zh 指定。
 #
+# Платформа: Linux x86-64 (бинарник статический — версия ОС и libc не важны).
+# Установщик сам подбирает пакетный менеджер: apt (Debian/Ubuntu), dnf/yum
+# (Fedora/Rocky/Alma/CentOS/RHEL), pacman (Arch), zypper (openSUSE),
+# apk (Alpine). Для службы нужен systemd; где его нет — ставьте в Docker.
+# Диагностика без изменений: sudo sh install-vps.sh --check
+#
 # Что делает (идемпотентно — повторный запуск безопасен):
 #   1. ставит бинарник в /usr/local/sbin;
 #   2. создаёт ключ /etc/susanin/tunnel.key (если его ещё нет — НЕ перезаписывает);
@@ -18,7 +24,8 @@
 #   4. включает ip_forward/NAT/MSS/rp_filter через server/tools/vps-setup.sh;
 #   5. ставит systemd-юнит, daemon-reload, enable + restart
 #      (с --docker — собирает образ из бинарника и запускает контейнер);
-#   6. печатает ключ и параметры для панели роутера.
+#   6. открывает UDP-порт в ufw/firewalld, если они включены;
+#   7. печатает ключ и параметры для панели роутера.
 #
 # Идемпотентно: повторный запуск ничего не ломает и не перезаписывает ключ/конфиг.
 # Idempotent: re-running keeps the existing key and config intact.
@@ -57,32 +64,102 @@ loc() {
 say() { printf '== %s\n' "$(loc "$1" "$2" "$3")"; }
 die() { printf 'ERROR: %s\n' "$(loc "$1" "$2" "$3")" >&2; exit 1; }
 
-# Службы хоста (dnsmasq): systemd, если он есть; иначе — service(8).
-restart_service() {
+# --- пакетный менеджер и службы хоста --------------------------------------
+# Один и тот же статический бинарник работает на любом Linux x86-64; различаются
+# только имена пакетов и способ управления службами.
+PM=
+PKGS=
+detect_pm() {
+    for c in apt-get dnf yum pacman zypper apk; do
+        if command -v "$c" >/dev/null 2>&1; then
+            PM=$c
+            break
+        fi
+    done
+    [ -n "${PM:-}" ] || return 1
+    case "$PM" in
+        apt-get)
+            PKGS="iptables iproute2 procps dnsmasq" ;;
+        dnf|yum)
+            PKGS="iptables iproute procps-ng dnsmasq" ;;
+        pacman)
+            PKGS="iptables iproute2 procps-ng dnsmasq" ;;
+        zypper)
+            PKGS="iptables iproute2 procps dnsmasq" ;;
+        apk)
+            PKGS="iptables iproute2 procps-ng dnsmasq" ;;
+    esac
+    return 0
+}
+pkg_install() {
+    [ -n "${PM:-}" ] || return 1
+    case "$PM" in
+        apt-get)
+            apt-get update -qq || true
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@" ;;
+        dnf)    dnf install -y "$@" ;;
+        yum)    yum install -y "$@" ;;
+        pacman) pacman -Sy --noconfirm --needed "$@" ;;
+        zypper) zypper --non-interactive install "$@" ;;
+        apk)    apk add --no-cache "$@" ;;
+        *)      return 1 ;;
+    esac
+}
+
+# Чем управлять службами: systemd, OpenRC, sysvinit или никак.
+SVC=none
+detect_svc() {
     if command -v systemctl >/dev/null 2>&1; then
-        systemctl restart "$1"
+        SVC=systemd
+    elif command -v rc-service >/dev/null 2>&1; then
+        SVC=openrc
+    elif command -v service >/dev/null 2>&1; then
+        SVC=sysv
     else
-        service "$1" restart
+        SVC=none
     fi
+}
+restart_service() {
+    case "$SVC" in
+        systemd) systemctl restart "$1" ;;
+        openrc)  rc-service "$1" restart ;;
+        sysv)    service "$1" restart ;;
+        *)       return 1 ;;
+    esac
 }
 enable_service() {
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl enable "$1" >/dev/null 2>&1 || true
-    fi
+    case "$SVC" in
+        systemd) systemctl enable "$1" >/dev/null 2>&1 || true ;;
+        openrc)  rc-update add "$1" default >/dev/null 2>&1 || true ;;
+        *)       : ;;
+    esac
 }
 service_active() {
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl is-active --quiet "$1"
-    else
-        service "$1" status >/dev/null 2>&1
-    fi
+    case "$SVC" in
+        systemd) systemctl is-active --quiet "$1" ;;
+        openrc)  rc-service "$1" status >/dev/null 2>&1 ;;
+        sysv)    service "$1" status >/dev/null 2>&1 ;;
+        *)       return 1 ;;
+    esac
 }
+
 usage() {
     cat <<EOF
-$(loc "Использование: sudo sh install-vps.sh [--docker]" "Usage: sudo sh install-vps.sh [--docker]" "用法：sudo sh install-vps.sh [--docker]")
+$(loc "Использование: sudo sh install-vps.sh [--docker] [--check]" \
+       "Usage: sudo sh install-vps.sh [--docker] [--check]" \
+       "用法：sudo sh install-vps.sh [--docker] [--check]")
 $(loc "  --docker — установить службу в контейнер (Docker должен быть уже установлен)" \
        "  --docker — install the service into a container (Docker must be installed)" \
        "  --docker — 将服务安装到容器中（需已安装 Docker）")
+$(loc "  --check  — только показать платформу/зависимости, ничего не меняя" \
+       "  --check  — print platform/dependencies only, change nothing" \
+       "  --check  — 仅显示平台/依赖，不做任何修改")
+$(loc "  Системы: Debian/Ubuntu, Fedora/Rocky/Alma/CentOS/RHEL, Arch, openSUSE;" \
+       "  Systems: Debian/Ubuntu, Fedora/Rocky/Alma/CentOS/RHEL, Arch, openSUSE;" \
+       "  系统：Debian/Ubuntu、Fedora/Rocky/Alma/CentOS/RHEL、Arch、openSUSE；")
+$(loc "  без systemd (Alpine и т.п.) — только с --docker" \
+       "  without systemd (Alpine etc.) — --docker only" \
+       "  无 systemd（Alpine 等）——仅支持 --docker")
 $(loc "  Переменные: TUN_IP (10.23.0.1/24), TUN_IF (tun10), PORT (5004), AY_LANG (ru|en|zh)" \
        "  Variables: TUN_IP (10.23.0.1/24), TUN_IF (tun10), PORT (5004), AY_LANG (ru|en|zh)" \
        "  变量：TUN_IP (10.23.0.1/24)、TUN_IF (tun10)、PORT (5004)、AY_LANG (ru|en|zh)")
@@ -90,10 +167,12 @@ EOF
 }
 
 DOCKER=0
+CHECK=0
 for arg in "$@"; do
     case "$arg" in
         -h|--help) usage; exit 0 ;;
         --docker) DOCKER=1 ;;
+        --check) CHECK=1 ;;
         *) usage >&2
            die "неизвестный параметр: $arg" "unknown option: $arg" "未知参数：$arg" ;;
     esac
@@ -109,12 +188,31 @@ CONTAINER=susanin-tunnel-server
 TUN_IP=${TUN_IP:-10.23.0.1/24}
 TUN_IF=${TUN_IF:-tun10}
 PORT=${PORT:-}
+DISTRO=$(. /etc/os-release 2>/dev/null || true; printf '%s' "${PRETTY_NAME:-${ID:-Linux}}")
+
+detect_pm || true
+detect_svc
+
+# --- --check: диагностика без изменений -------------------------------------
+if [ "$CHECK" = 1 ]; then
+    echo "distro:   ${DISTRO:-unknown}"
+    echo "arch:     $ARCH"
+    echo "package:  ${PM:-нет} (${PKGS:-—})"
+    echo "init:     $SVC"
+    echo "docker:   $(command -v docker >/dev/null 2>&1 && { docker --version 2>/dev/null || echo да; } || echo нет)"
+    echo "tun:      $([ -e /dev/net/tun ] && echo да || echo нет)"
+    for t in iptables ip sysctl dnsmasq ss; do
+        printf '%-9s %s\n' "$t:" "$(command -v "$t" >/dev/null 2>&1 && echo да || echo нет)"
+    done
+    echo "binary:   $([ -f "$BIN" ] && echo "есть ($BIN)" || echo "НЕТ ($BIN)")"
+    exit 0
+fi
 
 [ "$(id -u)" = "0" ] || die "нужен root: sudo sh install-vps.sh" \
     "root is required: sudo sh install-vps.sh" \
     "需要 root 权限：sudo sh install-vps.sh"
 if [ "$DOCKER" = 0 ]; then
-    command -v systemctl >/dev/null 2>&1 || die "нужен systemd (systemctl не найден); без systemd используйте --docker" \
+    [ "$SVC" = systemd ] || die "нужен systemd (systemctl не найден); без systemd используйте --docker" \
         "systemd is required (systemctl not found); use --docker without it" \
         "需要 systemd（未找到 systemctl）；没有 systemd 请使用 --docker"
 else
@@ -137,6 +235,7 @@ if [ -x /usr/local/sbin/susanin-tunnel-server ]; then
         "发现旧版本${OLDV:+：$OLDV}——正在停止并删除"
     systemctl stop susanin-tunnel-server 2>/dev/null || true
     systemctl disable susanin-tunnel-server 2>/dev/null || true
+    command -v pkill >/dev/null 2>&1 && pkill -f '/usr/local/sbin/susanin-tunnel-server' 2>/dev/null || true
     rm -f /usr/local/sbin/susanin-tunnel-server
     rm -f /usr/local/sbin/susanin-tunnel-serve   # имя из старых версий установщика
     rm -f "$UNIT"
@@ -144,24 +243,28 @@ if [ -x /usr/local/sbin/susanin-tunnel-server ]; then
 fi
 
 # --- зависимости (static-бинарник не требует библиотек) ---------------------
-if ! command -v iptables >/dev/null 2>&1 || \
-   ! command -v ip >/dev/null 2>&1 || \
-   ! command -v sysctl >/dev/null 2>&1; then
-    if command -v apt-get >/dev/null 2>&1; then
-        say "ставлю iptables, iproute2, procps" \
-            "installing iptables, iproute2, procps" \
-            "正在安装 iptables、iproute2、procps"
-        apt-get update -qq || true
-        apt-get install -y --no-install-recommends iptables iproute2 procps || \
-            die "не удалось поставить iptables/iproute2/procps" \
-                "failed to install iptables/iproute2/procps" \
-                "无法安装 iptables/iproute2/procps"
-    else
-        die "нужны iptables, iproute2 и procps (apt-get не найден)" \
-            "iptables, iproute2 and procps are required (apt-get not found)" \
-            "需要 iptables、iproute2 和 procps（未找到 apt-get）"
-    fi
+# Нужны iptables/ip/sysctl для NAT и dnsmasq для DNS туннеля. Ставим одним
+# пакетным менеджером — каким, зависит от дистрибутива.
+need_deps=0
+for t in iptables ip sysctl dnsmasq; do
+    command -v "$t" >/dev/null 2>&1 || need_deps=1
+done
+if [ "$need_deps" = 1 ]; then
+    [ -n "$PM" ] || die "нет пакетного менеджера (apt/dnf/yum/pacman/zypper/apk) — поставьте iptables, iproute2, procps и dnsmasq вручную" \
+        "no package manager found (apt/dnf/yum/pacman/zypper/apk) — install iptables, iproute2, procps and dnsmasq manually" \
+        "未找到包管理器（apt/dnf/yum/pacman/zypper/apk）——请手动安装 iptables、iproute2、procps 和 dnsmasq"
+    say "ставлю зависимости ($PM): $PKGS" \
+        "installing dependencies ($PM): $PKGS" \
+        "正在安装依赖（$PM）：$PKGS"
+    pkg_install $PKGS || die "не удалось поставить зависимости ($PM): $PKGS" \
+        "failed to install dependencies ($PM): $PKGS" \
+        "无法安装依赖（$PM）：$PKGS"
 fi
+for t in iptables ip sysctl dnsmasq; do
+    command -v "$t" >/dev/null 2>&1 || die "не найден $t даже после установки зависимостей" \
+        "$t is still missing after installing dependencies" \
+        "安装依赖后仍找不到 $t"
+done
 
 [ -f "$BIN" ] || die "нет бинарника $BIN — распакуйте комплект полностью
 (если архитектура VDI не $ARCH, соберите под неё: TNL_TARGET=<arch> ...)" \
@@ -265,11 +368,22 @@ EOF
     }
     rm -rf "$BUILD"
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+    # SELinux (Fedora/Rocky/Alma/CentOS) не даёт контейнеру трогать /dev/net/tun
+    # и читать /etc/susanin, если метки не настроены: для такого контейнера
+    # (сеть хоста, NET_ADMIN) снимаем метку — это штатный приём для сетевых служб.
+    SELINUX_OPT=""
+    if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ]; then
+        SELINUX_OPT="--security-opt label=disable"
+        say "SELinux Enforcing: контейнер запускаю с --security-opt label=disable" \
+            "SELinux Enforcing: starting the container with --security-opt label=disable" \
+            "SELinux Enforcing：容器使用 --security-opt label=disable 启动"
+    fi
     if ! docker run -d --name "$CONTAINER" \
             --restart unless-stopped \
             --network host \
             --cap-add NET_ADMIN --cap-add NET_RAW \
             --device /dev/net/tun \
+            $SELINUX_OPT \
             -v /etc/susanin:/etc/susanin:ro \
             "$IMG" --config=/etc/susanin/tunnel-server.conf >/dev/null; then
         docker logs --tail 30 "$CONTAINER" 2>/dev/null || true
@@ -319,25 +433,11 @@ else
 fi
 
 # --- DNS-резолвер для AY: клиент ходит на 10.23.0.1:53 через tun10 ----------
-if ! command -v dnsmasq >/dev/null 2>&1; then
-    if command -v apt-get >/dev/null 2>&1; then
-        say "ставлю dnsmasq (DNS-резолвер туннеля)" \
-            "installing dnsmasq (DNS resolver of the tunnel)" \
-            "正在安装 dnsmasq（隧道 DNS 解析器）"
-        apt-get update -qq || true
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dnsmasq || \
-            die "не удалось поставить dnsmasq" "failed to install dnsmasq" "无法安装 dnsmasq"
-    else
-        die "нужен dnsmasq (apt-get не найден)" \
-            "dnsmasq is required (apt-get not found)" \
-            "需要 dnsmasq（未找到 apt-get）"
-    fi
-fi
-
 TUN_ADDR=$(printf '%s' "${TUN_IP%%/*}" | tr -d ' \t\r')
 say "dnsmasq: $TUN_ADDR:53 на $TUN_IF, upstream 1.1.1.1/9.9.9.9" \
     "dnsmasq: $TUN_ADDR:53 on $TUN_IF, upstream 1.1.1.1/9.9.9.9" \
     "dnsmasq：$TUN_IF 上的 $TUN_ADDR:53，上游 1.1.1.1/9.9.9.9"
+mkdir -p /etc/dnsmasq.d
 cat >/etc/dnsmasq.d/susanin-ay.conf <<EOF
 # Susanin.Keenetic.AY: DNS-резолвер внутри туннеля.
 # Клиент (dns_lan в режиме AY) шлёт сюда, ответы идут через tun10.
@@ -350,6 +450,37 @@ server=1.1.1.1
 server=9.9.9.9
 cache-size=10000
 EOF
+
+# Дистрибутивы по-разному подключают /etc/dnsmasq.d: Debian/Ubuntu передают
+# -7 в systemd-helper (CONFIG_DIR в /etc/default/dnsmasq), у Fedora/Arch
+# каталог может быть не подключён. Если drop-in не подхватится, dnsmasq либо
+# встанет на все адреса (конфликт с локальным резолвером), либо просто не будет
+# слушать адрес туннеля. Поэтому проверяем конфиг, юнит и defaults и, если
+# каталога нет, дописываем conf-dir.
+DM_CONF=/etc/dnsmasq.conf
+DM_OK=0
+if [ -f "$DM_CONF" ] && grep -qE '^[[:space:]]*conf-dir[[:space:]]*=[[:space:]]*/etc/dnsmasq\.d' "$DM_CONF" 2>/dev/null; then
+    DM_OK=1
+fi
+if [ "$DM_OK" = 0 ] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl cat dnsmasq 2>/dev/null | grep -q 'dnsmasq\.d'; then
+        DM_OK=1
+    fi
+fi
+for f in /etc/default/dnsmasq /usr/share/dnsmasq/systemd-helper /etc/init.d/dnsmasq; do
+    if [ "$DM_OK" = 0 ] && [ -f "$f" ] && grep -q 'dnsmasq\.d' "$f" 2>/dev/null; then
+        DM_OK=1
+    fi
+done
+DM_APPENDED=0
+if [ "$DM_OK" = 0 ]; then
+    say "dnsmasq: подключаю /etc/dnsmasq.d в $DM_CONF" \
+        "dnsmasq: enabling /etc/dnsmasq.d in $DM_CONF" \
+        "dnsmasq：在 $DM_CONF 中启用 /etc/dnsmasq.d"
+    printf '\n# Susanin.Keenetic.AY: резолвер туннеля (drop-in в /etc/dnsmasq.d)\nconf-dir=/etc/dnsmasq.d/,*.conf\n' >> "$DM_CONF"
+    DM_APPENDED=1
+fi
+
 enable_service dnsmasq
 if ! restart_service dnsmasq; then
     journalctl -u dnsmasq -n 30 --no-pager 2>/dev/null || true
@@ -364,9 +495,48 @@ if ! service_active dnsmasq; then
         "dnsmasq is not active (see the journal above)" \
         "dnsmasq 未运行（见上方日志）"
 fi
+# Поведенческая проверка: слушает ли dnsmasq адрес туннеля. Если нет и
+# conf-dir ещё не дописан — дописываем и перезапускаем один раз.
+if command -v ss >/dev/null 2>&1 && ! ss -lun 2>/dev/null | grep -q "$TUN_ADDR:53"; then
+    if [ "$DM_APPENDED" = 0 ]; then
+        say "dnsmasq не слушает $TUN_ADDR:53 — дописываю conf-dir и перезапускаю" \
+            "dnsmasq is not listening on $TUN_ADDR:53 — adding conf-dir and restarting" \
+            "dnsmasq 未监听 $TUN_ADDR:53——追加 conf-dir 并重启"
+        printf '\n# Susanin.Keenetic.AY: резолвер туннеля (drop-in в /etc/dnsmasq.d)\nconf-dir=/etc/dnsmasq.d/,*.conf\n' >> "$DM_CONF"
+        restart_service dnsmasq || true
+        sleep 1
+    fi
+fi
+if command -v ss >/dev/null 2>&1 && ! ss -lun 2>/dev/null | grep -q "$TUN_ADDR:53"; then
+    die "dnsmasq не слушает $TUN_ADDR:53 — проверьте /etc/dnsmasq.d/susanin-ay.conf" \
+        "dnsmasq is not listening on $TUN_ADDR:53 — check /etc/dnsmasq.d/susanin-ay.conf" \
+        "dnsmasq 未监听 $TUN_ADDR:53——请检查 /etc/dnsmasq.d/susanin-ay.conf"
+fi
 say "DNS туннеля работает: $TUN_ADDR:53" \
     "tunnel DNS is working: $TUN_ADDR:53" \
     "隧道 DNS 工作正常：$TUN_ADDR:53"
+
+# --- файрвол: UDP-порт туннеля ---------------------------------------------
+# На Ubuntu порт обычно закрыт только security group облака, а на
+# Fedora/Rocky/Alma по умолчанию работает firewalld — без открытия порта
+# служба поднимется, но клиент не подключится.
+FW_OPENED=""
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
+    if ufw allow "$PORT"/udp >/dev/null 2>&1; then
+        FW_OPENED="ufw"
+    fi
+fi
+if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    if firewall-cmd --permanent --add-port="$PORT"/udp >/dev/null 2>&1 && \
+       firewall-cmd --reload >/dev/null 2>&1; then
+        FW_OPENED="${FW_OPENED:+$FW_OPENED, }firewalld"
+    fi
+fi
+if [ -n "$FW_OPENED" ]; then
+    say "файрвол: UDP/$PORT открыт ($FW_OPENED)" \
+        "firewall: UDP/$PORT opened ($FW_OPENED)" \
+        "防火墙：已放行 UDP/$PORT（$FW_OPENED）"
+fi
 
 # --- итог -------------------------------------------------------------------
 KEYVAL=$(cat "$KEY")
@@ -408,7 +578,7 @@ DNS туннеля:                         $TUN_ADDR:53 (dnsmasq, 1.1.1.1/9.9.9
   $HUP_CMD     # сводка счётчиков и сессий
   $USR1_CMD    # только список сессий
 
-ВАЖНО: откройте UDP/$PORT на файрволе/security group VDI.
+ВАЖНО: ufw/firewalld открыты автоматически; в облаке откройте UDP/$PORT в security group.
 Ключ — секрет: не публикуйте его и не пересылайте открытым каналом.
 EOF
 ;;
@@ -429,7 +599,7 @@ $KEYTXT
   $HUP_CMD     # 计数器与会话摘要
   $USR1_CMD    # 仅会话列表
 
-重要：请在 VDI 的防火墙/安全组中放行 UDP/$PORT。
+重要：ufw/firewalld 已自动放行；云环境中请在安全组放行 UDP/$PORT。
 密钥属于机密：不要公开，也不要通过明文渠道传输。
 EOF
 ;;
@@ -450,7 +620,7 @@ Checks and maintenance:
   $HUP_CMD     # counters and sessions summary
   $USR1_CMD    # sessions list only
 
-IMPORTANT: open UDP/$PORT on the VDI firewall / security group.
+IMPORTANT: ufw/firewalld were opened automatically; open UDP/$PORT in the cloud security group.
 The key is a secret: do not publish it or send it over an open channel.
 EOF
 ;;

@@ -29,7 +29,7 @@
   "cfg.ay.install.docker": "安装到 Docker",
   "cfg.ay.install.fail": "安装失败",
   "cfg.ay.install.go": "安装",
-  "cfg.ay.install.hint.html": "路由器将通过 SSH 连接服务器，安装 AY 服务并自动填写 Susanin.Keenetic.AY 分区。密码仅用于安装，不会保存在设置中。服务器需为 Ubuntu/Debian x86-64；安装到 Docker 时服务器上必须已有 Docker。",
+  "cfg.ay.install.hint.html": "路由器将通过 SSH 连接服务器，安装 AY 服务并自动填写 Susanin.Keenetic.AY 分区。密码仅用于安装，不会保存在设置中。服务器需为 Linux x86-64：Debian/Ubuntu、Fedora/Rocky/Alma/CentOS、Arch（依赖由安装脚本处理）。Docker——若服务器已安装。",
   "cfg.ay.install.needAddr": "请填写服务器地址和 SSH 端口（例如 192.0.2.10:22）",
   "cfg.ay.install.needPass": "请填写服务器 root 密码",
   "cfg.ay.install.noStart": "安装任务未启动——请查看 Web 面板日志",
