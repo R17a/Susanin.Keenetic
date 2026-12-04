@@ -269,6 +269,32 @@ static void sweep_direct(const susanin_config *cfg, susanin_state *st,
     }
 }
 
+/* Пин vpn_always сильнее «мягко-прямого» префа. Правило RETURN по
+ * susanin_direct стоит в цепочке раньше метки пина, поэтому запись в этом
+ * наборе отменяет политику на весь direct_pref_ttl (по умолчанию час). Как
+ * только список снова подтвердил пин — убираем у адреса прямой преф, иначе
+ * «всегда через VPN» выполнялось бы через раз: пин есть, а трафик идёт мимо. */
+static void pins_clear_direct(const susanin_config *cfg, susanin_state *st)
+{
+    state_set *s;
+    int i, n = 0;
+
+    if (!cfg || !st)
+        return;
+    s = &st->direct;
+    for (i = s->n - 1; i >= 0; i--) {
+        const char *ip = s->v[i].addr;
+
+        if (!ip || !ip[0] || !va_has_pin(ip))
+            continue;
+        state_remove(s, ip);
+        backend_set_del(cfg, "susanin_direct", ip);
+        n++;
+    }
+    if (n)
+        slogf(SL_DEBUG, "vpn_always: снят прямой преф с %d запиненных адресов", n);
+}
+
 /* Потоки, помеченные «в VPN», но фактически идущие напрямую: REDIRECT не
  * сработал, пока правила не было. sweep_direct() такие пропускает (ctmark != 0),
  * а judge считает здоровыми — данные от сервера неотличимы от данных из
@@ -816,6 +842,13 @@ static void vq_apply(susanin_state *stp, const susanin_config *cfg,
         vpin_bump(3);
         return;
     }
+    /* За время пробы (до 2.5 с) адрес мог попасть в vpn_always или уже был
+     * там — политику проба не отменяет: слот просто покидает аудит. */
+    if (va_has_pin(ip)) {
+        slogf(SL_DEBUG, "VPIN: %s — пин vpn_always, вердикт пробы отброшен", ip);
+        vpin_free_idx(i);
+        return;
+    }
     if (state == VPIN_Q_VPN) {
         if (ok == VPIN_PROBE_NA) {
             /* Мерить было нечем (Xray лёг / SOCKS не слушает / датаплейн
@@ -1047,6 +1080,28 @@ static void vq_tick(susanin_state *stp, const susanin_config *cfg, time_t now)
     n = vpin_due(now, vpn_iv, direct_iv, idx, VPIN_BATCH);
     if (n <= 0)
         return;
+    /* Политические пины vpn_always аудит не трогает. Снятие пина — это
+     * RETURN по susanin_direct (правило стоит раньше метки пина: адрес уходит
+     * напрямую на весь direct_pref_ttl) плюс сброс conntrack живых потоков.
+     * Проба «прямой отвечает» такого решения не отменяет: у зарезанных
+     * сервисов handshake проходит, а режется тело. */
+    {
+        int k, m = 0;
+
+        for (k = 0; k < n; k++) {
+            const char *aip = vpin_ip(idx[k]);
+
+            if (aip && aip[0] && va_has_pin(aip)) {
+                slogf(SL_DEBUG, "VPIN: %s — пин vpn_always, аудит не нужен", aip);
+                vpin_free_idx(idx[k]);
+                continue;
+            }
+            idx[m++] = idx[k];
+        }
+        n = m;
+        if (n <= 0)
+            return;
+    }
     /* Никакой фильтрации Q_VPN постфактум: в режиме без туннельной пробы
      * vpin_note кладёт записи сразу в Q_DIRECT, а при смене режима
      * vpin_set_tunnel_probe переводит существующие. Прежний фильтр
@@ -1993,6 +2048,7 @@ int engine_run(susanin_config *cfg, const char *conf_path)
         last_force = time(NULL);
         backend_batch_begin();
         force_pending = va_refresh(va, cfg);
+        pins_clear_direct(cfg, &st);
         backend_batch_end();
     }
     if (nv) {
@@ -2827,6 +2883,7 @@ int engine_run(susanin_config *cfg, const char *conf_path)
             last_force = now;
             backend_batch_begin();
             force_pending = va_refresh(va, cfg);
+            pins_clear_direct(cfg, &st);
             backend_batch_end();
             if (force_pending)
                 last_force = prev;  /* догоняем оставшиеся домены вскоре */

@@ -71,13 +71,66 @@ struct vpn_always {
     int cache_warm;         /* держим восстановленные пины до конца первого прохода */
 };
 
+/* Последний созданный экземпляр: нужен точечному вопросу «этот адрес под
+ * политикой списка?» из движка (аудит пинов). */
+static vpn_always *g_va;
+
+/* 1, если ip входит в CIDR a.b.c.d/n. */
+static int va_ipv4_in_cidr(const char *ip, const char *cidr)
+{
+    char buf[40], *slash;
+    struct in_addr a, n;
+    unsigned long mask, ha, hn;
+    int bits;
+
+    if (!ip || !cidr || !cidr[0])
+        return 0;
+    snprintf(buf, sizeof(buf), "%s", cidr);
+    slash = strchr(buf, '/');
+    if (!slash)
+        return 0;
+    *slash = '\0';
+    bits = atoi(slash + 1);
+    if (bits < 0 || bits > 32)
+        return 0;
+    if (inet_pton(AF_INET, ip, &a) != 1 || inet_pton(AF_INET, buf, &n) != 1)
+        return 0;
+    if (bits == 0)
+        return 1;
+    mask = 0xffffffffUL << (32 - bits);
+    ha = (unsigned long)ntohl(a.s_addr);
+    hn = (unsigned long)ntohl(n.s_addr);
+    return (ha & mask) == (hn & mask);
+}
+
+int va_has_pin(const char *ip)
+{
+    int i;
+
+    if (!g_va || !ip || !ip[0])
+        return 0;
+    for (i = 0; i < g_va->ntrack; i++)
+        if (g_va->track[i][0] && !strcmp(g_va->track[i], ip))
+            return 1;
+    for (i = 0; i < g_va->ntracknet; i++)
+        if (g_va->tracknet[i][0] && va_ipv4_in_cidr(ip, g_va->tracknet[i]))
+            return 1;
+    return 0;
+}
+
 vpn_always *va_new(void)
 {
-    return calloc(1, sizeof(vpn_always));
+    vpn_always *v = calloc(1, sizeof(vpn_always));
+
+    if (v)
+        g_va = v;
+    return v;
 }
 
 void va_free(vpn_always *v)
 {
+    if (v && v == g_va)
+        g_va = NULL;
     free(v);
 }
 

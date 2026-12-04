@@ -51,4 +51,10 @@ void va_pick_resolver(const susanin_config *cfg, char *out, size_t n);
  * сам refresh ничего не печатает, когда меняться нечему. */
 void va_counts(const vpn_always *v, int *ndom, int *nip, int *nnet);
 
+/* 1 — адрес покрыт политикой списка: сам запинен или попадает в запиненную
+ * сеть (CIDR). Движок по этому признаку не трогает такие адреса аудитом
+ * пинов: снятие пина уводит адрес на прямой путь и рвёт живые соединения,
+ * отменяя явное решение оператора. */
+int va_has_pin(const char *ip);
+
 #endif
