@@ -210,6 +210,9 @@ void config_set_defaults(susanin_config *c)
     snprintf(c->vpn_never_file, sizeof(c->vpn_never_file), "%s",
              "/opt/susanin/etc/vpn_never.txt");
     c->vpn_never_interval = 300;
+    snprintf(c->dns_block_file, sizeof(c->dns_block_file), "%s",
+             "/opt/susanin/etc/dns_block.txt");
+    snprintf(c->dns_block_clients, sizeof(c->dns_block_clients), "%s", "");
     c->vpn_refresh_budget_ms = 250;
     /* По умолчанию — минимум записей на носитель: агент пишет только ошибки и
      * предупреждения, Xray — только ошибки. Диагностика и обучение при этом не
@@ -797,6 +800,10 @@ int config_load(const char *path, susanin_config *c)
             set_str(c->vpn_never_file, sizeof(c->vpn_never_file), val);
         else if (!strcmp(key, "vpn_never_interval"))
             c->vpn_never_interval = cfg_dur(c, key, val, U_SEC);
+        else if (!strcmp(key, "dns_block_file"))
+            set_str(c->dns_block_file, sizeof(c->dns_block_file), val);
+        else if (!strcmp(key, "dns_block_clients"))
+            set_str(c->dns_block_clients, sizeof(c->dns_block_clients), val);
         else if (!strcmp(key, "vpn_refresh_budget_ms"))
             c->vpn_refresh_budget_ms = (int)cfg_num(c, key, val);
         else if (!strcmp(key, "log_level"))
@@ -1225,6 +1232,11 @@ int config_save(const char *path, const susanin_config *c)
     fprintf(fp, "vpn_never_file=%s\n", c->vpn_never_file);
     fprintf(fp, "# Период обновления списка «всегда напрямую», сек.\n");
     fprintf(fp, "vpn_never_interval=%d\n", out_dur(c->vpn_never_interval, U_SEC));
+    fprintf(fp, "# Блокировка рекламы/трекеров: файл имён и адресов, на которые\n");
+    fprintf(fp, "# форвардер отвечает NXDOMAIN. Пусто = выключено.\n");
+    fprintf(fp, "dns_block_file=%s\n", c->dns_block_file);
+    fprintf(fp, "# Кому блокировать (CSV адресов LAN); пусто = всем клиентам.\n");
+    fprintf(fp, "dns_block_clients=%s\n", c->dns_block_clients);
     fprintf(fp, "# Бюджет DNS-обновления списков за один проход, мс (0 = 4000).\n");
     fprintf(fp, "# Меньше — короче паузы главного цикла (важно для быстрой реакции\n");
     fprintf(fp, "# на голос/UDP), но списки обновляются за большее число проходов.\n");
@@ -2115,6 +2127,8 @@ void config_print(const susanin_config *c)
     printf("vpn_always_interval=%d\n", out_dur(c->vpn_always_interval, U_SEC));
     printf("vpn_never_file=%s\n", c->vpn_never_file);
     printf("vpn_never_interval=%d\n", out_dur(c->vpn_never_interval, U_SEC));
+    printf("dns_block_file=%s\n", c->dns_block_file);
+    printf("dns_block_clients=%s\n", c->dns_block_clients);
     printf("vpn_refresh_budget_ms=%d\n", c->vpn_refresh_budget_ms);
     printf("log_level=%s\n", c->log_level);
     printf("xray_loglevel=%s\n", c->xray_loglevel);

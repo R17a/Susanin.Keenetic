@@ -49,6 +49,7 @@ cfg     share/config.example.conf
 share   share/cdn_ranges.txt
 share   share/vpn_always.txt
 share   share/vpn_never.txt
+share   share/dns_block.txt
 share   share/xray-tproxy.json.example
 share   share/xray-tproxy-cdn.json.example
 share   lang/RU.json

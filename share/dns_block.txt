@@ -1,0 +1,57 @@
+# dns_block.txt — блокировка рекламы и трекеров на уровне DNS-форвардера.
+#
+# Формат строки: домен | *.домен | адрес | адрес/маска | # комментарий
+#   домен        — NXDOMAIN на это имя;
+#   *.домен      — NXDOMAIN на домен и все поддомены;
+#   адрес/CIDR   — ответ, где встретится такой A-адрес, тоже заменяется
+#                  NXDOMAIN (когда реклама живёт на том же CDN-имени, что и
+#                  контент: имя не тронешь, а edge-адрес можно).
+# Файл перечитывается по изменению (mtime), перезапуск не нужен.
+# Включается в susanin.conf: dns_block_file=/opt/susanin/etc/dns_block.txt
+# Кому блокировать: dns_block_clients=192.168.1.50,192.168.1.51 (пусто = всем).
+
+# --- Lampa (CUB): заставка «Реклама» ---------------------------------------
+# Реклама отдаётся тем же apex-хостом, что аккаунт и каталог, поэтому вместе с
+# рекламой пропадают вход в аккаунт CUB, синхронизация закладок и магазин
+# расширений. Поддомены tmdb./apitmdb. (постеры и метаданные) НЕ блокируются.
+# Убрать зеркало из списка = вернуть аккаунт, но и рекламу.
+cub.best
+cub.black
+durex.monster
+cubnotrip.top
+cub.red
+cub.rip
+
+# --- Рекламные сети (по умолчанию ВЫКЛЮЧЕНЫ) ------------------------------
+# Снимайте '#', если нужна блокировка рекламы на всех сайтах. Осторожно:
+# отдельные сайты могут перестать открываться (рекламные скрипты бывают
+# обязательной частью страницы).
+#doubleclick.net
+#*.doubleclick.net
+#googlesyndication.com
+#*.googlesyndication.com
+#googleadservices.com
+#*.googleadservices.com
+#adservice.google.com
+#an.yandex.ru
+#awaps.yandex.ru
+#ad.mail.ru
+#ads.mail.ru
+#adriver.ru
+#*.adriver.ru
+#adfox.ru
+#*.adfox.ru
+#adnxs.com
+#*.adnxs.com
+#criteo.com
+#*.criteo.com
+#criteo.net
+#*.criteo.net
+#taboola.com
+#*.taboola.com
+#outbrain.com
+#*.outbrain.com
+#scorecardresearch.com
+#*.scorecardresearch.com
+#app-measurement.com
+#*.app-measurement.com

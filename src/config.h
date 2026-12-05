@@ -118,6 +118,11 @@ typedef struct {
     int vpn_always_interval;
     char vpn_never_file[CFG_PATH_MAX];
     int vpn_never_interval;
+    /* Блокировка рекламы/трекеров: имена и адреса, на которые форвардер
+     * отвечает NXDOMAIN (см. dns_lan.c). Пусто = выключено. */
+    char dns_block_file[CFG_PATH_MAX];
+    /* Кому блокировать (CSV адресов LAN). Пусто = всем клиентам. */
+    char dns_block_clients[CFG_PATH_MAX];
     /* Сколько миллисекунд за один проход разрешено тратить на DNS-обновление
      * vpn_always/vpn_never. Раньше проход мог занимать до 4 с и всё это время
      * главный цикл не классифицировал потоки (метки не ставились). 0 = 4000. */

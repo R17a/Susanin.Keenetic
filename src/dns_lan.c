@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
@@ -131,6 +132,28 @@ static unsigned long g_q_fail, g_q_escalate;
 static unsigned long g_q_junk;
 static unsigned long g_q_subst;   /* ушли в туннель по памяти подмены */
 
+/* --- блокировка рекламы/трекеров (dns_block) ------------------------------
+ * Файл списка (dns_block_file) содержит домены и адреса:
+ *   домен        — NXDOMAIN на этот домен;
+ *   *.домен      — NXDOMAIN на домен и поддомены;
+ *   a.b.c.d      — адрес: ответ, в котором он встретится, тоже NXDOMAIN;
+ *   a.b.c.0/24   — то же для сети;
+ *   # ...        — комментарий.
+ * Блокировка по адресу нужна там, где реклама идёт с того же имени, что и
+ * контент (CDN/зеркала): имя не тронешь, а конкретный edge-адрес — можно.
+ * Список перечитывается по mtime, поэтому правки подхватываются без reload. */
+#define DL_BLOCK_NAME_MAX 4096
+#define DL_BLOCK_IP_MAX   1024
+static char g_block_name[DL_BLOCK_NAME_MAX][128];
+static unsigned char g_block_wild[DL_BLOCK_NAME_MAX];
+static int g_block_n;
+static struct { unsigned long net, mask; } g_block_ip[DL_BLOCK_IP_MAX];
+static int g_block_ip_n;
+static char g_block_path[256];
+static time_t g_block_mtime;
+static time_t g_block_checked;
+static unsigned long g_q_blocked;
+
 #define DL_VIA_SOCKS  0
 #define DL_VIA_IFACE  1
 #define DL_VIA_DIRECT 2
@@ -176,6 +199,7 @@ static void dl_stats_reset(void)
 {
     g_q_total = g_q_cache = g_q_local = g_q_tunnel = g_q_direct = 0;
     g_q_fail = g_q_escalate = g_q_junk = 0;
+    g_q_blocked = 0;
     g_q_subst = 0;
 }
 
@@ -246,6 +270,253 @@ static int dl_question(const unsigned char *m, int len, char *key, size_t kn,
     name[i] = '\0';
     *qtype = (unsigned)((m[off + 1] << 8) | m[off + 2]);
     snprintf(key, kn, "%s|%u", name, *qtype);
+    return 1;
+}
+
+/* Объявления ниже определены дальше по файлу, но нужны блок-списку. */
+static int skip_name(const unsigned char *m, int len, int off);
+static int dl_qend(const unsigned char *m, int n);
+static void dl_name_fmt(char *out, size_t n, const char *name);
+
+/* 1, если имя подпадает под список блокировки. Без '*' совпадает только
+ * точное имя: поддомены (постеры/API) не задеты. */
+static int dl_block_match(const char *name)
+{
+    int i;
+
+    if (!g_block_n || !name || !name[0])
+        return 0;
+    for (i = 0; i < g_block_n; i++) {
+        const char *pat = g_block_name[i];
+
+        if (!g_block_wild[i]) {
+            if (!strcmp(pat, name))
+                return 1;
+            continue;
+        }
+        /* *.домен: и сам домен, и всё, что ниже него. */
+        if (!strcmp(pat, name))
+            return 1;
+        {
+            size_t pl = strlen(pat), nl = strlen(name);
+
+            if (nl > pl && name[nl - pl - 1] == '.' &&
+                !strcmp(name + nl - pl, pat))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* 1, если адрес (в host order) попадает в заблокированную сеть/адрес. */
+static int dl_block_ip_hit(unsigned long addr)
+{
+    int i;
+
+    for (i = 0; i < g_block_ip_n; i++)
+        if ((addr & g_block_ip[i].mask) == g_block_ip[i].net)
+            return 1;
+    return 0;
+}
+
+/* Проверить A-записи ответа: если хоть одна в списке — блокируем. Срабатывает
+ * и на CNAME-цепочку: перебираем все записи типа A. */
+static int dl_block_answer_ips(const unsigned char *m, int len)
+{
+    int an, off = 12, i, qd;
+    unsigned long addr;
+
+    if (!g_block_ip_n || len < 12)
+        return 0;
+    qd = (m[4] << 8) | m[5];
+    an = (m[6] << 8) | m[7];
+    for (i = 0; i < qd && off < len; i++) {
+        off = skip_name(m, len, off);
+        if (off < 0 || off + 4 > len)
+            return 0;
+        off += 4;
+    }
+    for (i = 0; i < an && off + 10 <= len; i++) {
+        int type, rdlen;
+
+        off = skip_name(m, len, off);
+        if (off < 0 || off + 10 > len)
+            break;
+        type = (m[off] << 8) | m[off + 1];
+        rdlen = (m[off + 8] << 8) | m[off + 9];
+        off += 10;
+        if (off + rdlen > len)
+            break;
+        if (type == 1 && rdlen == 4) {
+            addr = ((unsigned long)m[off] << 24) | ((unsigned long)m[off + 1] << 16) |
+                   ((unsigned long)m[off + 2] << 8) | (unsigned long)m[off + 3];
+            if (dl_block_ip_hit(addr))
+                return 1;
+        }
+        off += rdlen;
+    }
+    return 0;
+}
+
+/* Перечитать список, если файл изменился (проверка не чаще раза в 10 с). */
+static void dl_block_refresh(void)
+{
+    struct stat st;
+    FILE *f;
+    char line[256];
+    time_t now = time(NULL);
+    int n = 0, nip = 0;
+
+    if (!g_block_path[0])
+        return;
+    if (g_block_checked && now - g_block_checked < 10)
+        return;
+    g_block_checked = now;
+    if (stat(g_block_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        g_block_n = g_block_ip_n = 0;      /* файла нет — выключено */
+        return;
+    }
+    if (st.st_mtime == g_block_mtime)
+        return;
+    f = fopen(g_block_path, "r");
+    if (!f)
+        return;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line, *end;
+
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (!*p || *p == '#')
+            continue;
+        end = p + strlen(p);
+        while (end > p && (end[-1] == '\n' || end[-1] == '\r' ||
+                           end[-1] == ' ' || end[-1] == '\t'))
+            *--end = '\0';
+        if (!*p)
+            continue;
+        {
+            struct in_addr a;
+
+            /* Адрес/CIDR — только если это правда адрес (или содержит '/').
+             * Раньше проверялось «есть точка» — и домены вроде cub.best
+             * уходили в ветку адресов и молча выбрасывались. */
+            if (strchr(p, '/') || inet_pton(AF_INET, p, &a) == 1) {
+                char buf[64], *slash;
+                int bits = 32;
+
+                if (inet_pton(AF_INET, p, &a) == 1) {
+                    if (nip < DL_BLOCK_IP_MAX) {
+                        g_block_ip[nip].net = (unsigned long)ntohl(a.s_addr);
+                        g_block_ip[nip].mask = 0xffffffffUL;
+                        nip++;
+                    }
+                    continue;
+                }
+                snprintf(buf, sizeof(buf), "%s", p);
+                slash = strchr(buf, '/');
+                if (slash) {
+                    *slash = '\0';
+                    bits = atoi(slash + 1);
+                    if (bits < 0 || bits > 32)
+                        continue;
+                }
+                if (inet_pton(AF_INET, buf, &a) == 1 && nip < DL_BLOCK_IP_MAX) {
+                    g_block_ip[nip].mask = bits == 0 ? 0UL : (0xffffffffUL << (32 - bits));
+                    g_block_ip[nip].net = (unsigned long)ntohl(a.s_addr) & g_block_ip[nip].mask;
+                    nip++;
+                }
+                continue;
+            }
+        }
+        {
+            const char *nm = p;
+            int wild = 0;
+
+            if (nm[0] == '*' && nm[1] == '.') {
+                wild = 1;
+                nm += 2;
+            }
+            if (!*nm || strlen(nm) >= sizeof(g_block_name[0]))
+                continue;
+            if (n < DL_BLOCK_NAME_MAX) {
+                snprintf(g_block_name[n], sizeof(g_block_name[0]), "%s", nm);
+                g_block_wild[n] = (unsigned char)wild;
+                n++;
+            }
+        }
+    }
+    fclose(f);
+    g_block_n = n;
+    g_block_ip_n = nip;
+    g_block_mtime = st.st_mtime;
+    slogf(SL_INFO, "dns_lan: блок-список перечитан (%d имён, %d адресов): %s",
+          n, nip, g_block_path);
+}
+
+/* Ответ NXDOMAIN на запрос q (секция вопроса как есть). */
+static void dl_block_send(const unsigned char *q, int qlen,
+                          const struct sockaddr_in *from)
+{
+    unsigned char out[600];
+    int qe = qlen < 12 ? 0 : dl_qend(q, qlen);
+
+    if (qe <= 12 || qe > (int)sizeof(out))
+        return;
+    memcpy(out, q, (size_t)qe);
+    out[2] = (unsigned char)((q[2] & 0x79) | 0x80);   /* QR=1, opcode/RD как были */
+    out[3] = (unsigned char)(0x80 | 3);               /* RA + NXDOMAIN */
+    out[6] = out[7] = 0;
+    out[8] = out[9] = 0;
+    out[10] = out[11] = 0;
+    dl_send(g_fd, out, (size_t)qe, from);
+}
+
+/* Блокировать только перечисленных клиентов (dns_block_clients), пусто = всех. */
+static int dl_block_client_allowed(const struct sockaddr_in *from)
+{
+    const char *p;
+    char ip[32];
+
+    if (!g_cfg || !g_cfg->dns_block_clients[0])
+        return 1;
+    if (!inet_ntop(AF_INET, &from->sin_addr, ip, sizeof(ip)))
+        return 0;
+    p = g_cfg->dns_block_clients;
+    while (*p) {
+        const char *e = strchr(p, ',');
+        size_t l = e ? (size_t)(e - p) : strlen(p);
+
+        while (l && (*p == ' ' || *p == '\t')) { p++; l--; }
+        while (l && (p[l - 1] == ' ' || p[l - 1] == '\t')) l--;
+        if (l == strlen(ip) && !strncmp(p, ip, l))
+            return 1;
+        if (!e)
+            break;
+        p = e + 1;
+    }
+    return 0;
+}
+
+/* 1, если имя из запроса блокируется (и клиенту уже отправлен NXDOMAIN). */
+static int dl_block_try(const unsigned char *q, int qlen, const char *name,
+                        const struct sockaddr_in *from)
+{
+    static time_t last_log;
+    time_t now;
+
+    dl_block_refresh();
+    if (!g_block_n || !dl_block_client_allowed(from) || !dl_block_match(name))
+        return 0;
+    dl_block_send(q, qlen, from);
+    g_q_blocked++;
+    now = time(NULL);
+    if (now - last_log >= 60) {         /* не спамим: раз в минуту */
+        char nm[96];
+
+        last_log = now;
+        dl_name_fmt(nm, sizeof(nm), name);
+        dl_warn("dns_block: %s — NXDOMAIN", nm);
+    }
     return 1;
 }
 
@@ -1107,6 +1378,15 @@ static void dl_pend_done(dl_pend *p, const unsigned char *resp, int rn)
         memcpy(out, resp, (size_t)rn);
         out[0] = (unsigned char)(p->id >> 8);
         out[1] = (unsigned char)(p->id & 0xff);
+        /* Блокировка по адресу: реклама идёт с того же CDN-имени, что и
+         * контент, но на конкретном edge-адресе. Такой ответ клиенту не
+         * отдаём и в кэш не кладём — NXDOMAIN, как у доменного блока. */
+        if (dl_block_refresh(), dl_block_answer_ips(out, rn)) {
+            g_q_blocked++;
+            dl_block_send(p->q, p->qlen, &p->from);
+            dl_pend_drop(p);
+            return;
+        }
         dl_send(g_fd, out, (size_t)rn, &p->from);
         if (dl_answer_ok(out, rn)) {
             int ttl = dl_ttl(out, rn);
@@ -1250,6 +1530,9 @@ static void dl_drain_clients(void)
             continue;
         }
         g_q_total++;
+        /* Блок-список: домен из списка — сразу NXDOMAIN, без похода в апстримы. */
+        if (dl_block_try(q, n, name, &from))
+            continue;
         e = dl_cache_get(key, time(NULL));
         if (e && e->len >= 12) {
             unsigned char out[1500];
@@ -1505,6 +1788,12 @@ int dns_lan_start(const susanin_config *cfg)
         return 0;
     g_cfg = cfg;
     dl_parse_upstreams(cfg);
+    /* Блок-список: путь из конфига, mtime сбрасываем — перечитаем на старте. */
+    snprintf(g_block_path, sizeof(g_block_path), "%s",
+             cfg->dns_block_file[0] ? cfg->dns_block_file : "");
+    g_block_mtime = 0;
+    g_block_checked = 0;
+    dl_block_refresh();
     if (!strcmp(cfg->egress_type, "tproxy"))
         g_mode = DL_VIA_SOCKS;
     else if ((cfg->egress_interface[0] || !strcmp(cfg->egress_type, "ay")) &&
@@ -1692,6 +1981,11 @@ void dns_lan_reload(const susanin_config *cfg)
     if (cfg->dns_lan) {
         g_cfg = cfg;
         dl_parse_upstreams(cfg);
+        /* Список блокировки мог быть переключён reload-ом — путь обновляем. */
+        snprintf(g_block_path, sizeof(g_block_path), "%s",
+                 cfg->dns_block_file[0] ? cfg->dns_block_file : "");
+        g_block_mtime = 0;
+        g_block_checked = 0;
         if (g_fd < 0) {
             dns_lan_start(cfg);
         } else if (!strcmp(cfg->egress_type, "tproxy")) {
@@ -1908,13 +2202,13 @@ int dns_lan_stats(char *out, size_t n)
         return 0;
     snprintf(out, n, "listen=%d via=%s upstreams=%d queries=%lu cached=%lu "
              "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu "
-             "subst=%lu junk=%lu pend=%d",
+             "subst=%lu junk=%lu blocked=%lu pend=%d",
              g_fd >= 0 ? DNS_LAN_PORT : 0,
              g_mode == DL_VIA_SOCKS ? "socks-tcp" :
              g_mode == DL_VIA_IFACE ? g_tun_name : "direct",
              g_up_n, g_q_total, g_q_cache, g_q_local, g_q_escalate,
              g_q_tunnel, g_q_direct, g_q_fail, g_q_subst, g_q_junk,
-             dns_lan_pending());
+             g_q_blocked, dns_lan_pending());
     return (int)g_q_total;
 }
 
