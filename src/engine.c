@@ -285,7 +285,9 @@ static void pins_clear_direct(const susanin_config *cfg, susanin_state *st)
     for (i = s->n - 1; i >= 0; i--) {
         const char *ip = s->v[i].addr;
 
-        if (!ip || !ip[0] || !va_has_pin(ip))
+        if (!ip || !ip[0])
+            continue;
+        if (!va_has_pin(ip) && !dns_sniff_ip_pinned_always(ip))
             continue;
         state_remove(s, ip);
         backend_set_del(cfg, "susanin_direct", ip);
@@ -822,6 +824,9 @@ static void vq_unpin(susanin_state *stp, const susanin_config *cfg, const char *
     /* Живые соединения держат старую метку: без сброса долгоживущий сокет
      * (WebSocket/pull) остался бы на мёртвом пути до собственного таймаута. */
     backend_ct_flush_ip(ip);
+    /* Пин снят — dns-sniff должен уметь подтвердить его заново, если домен
+     * из списка снова сюда придёт (флаг «уже запинен» иначе блокирует). */
+    dns_sniff_forget_pin(ip);
     if (cfg->direct_pref_ttl > 0) {
         backend_set_add(cfg, "susanin_direct", ip, cfg->direct_pref_ttl);
         state_add(&stp->direct, ip, now, cfg->direct_pref_ttl, 0);
@@ -844,7 +849,7 @@ static void vq_apply(susanin_state *stp, const susanin_config *cfg,
     }
     /* За время пробы (до 2.5 с) адрес мог попасть в vpn_always или уже был
      * там — политику проба не отменяет: слот просто покидает аудит. */
-    if (va_has_pin(ip)) {
+    if (va_has_pin(ip) || dns_sniff_ip_pinned_always(ip)) {
         slogf(SL_DEBUG, "VPIN: %s — пин vpn_always, вердикт пробы отброшен", ip);
         vpin_free_idx(i);
         return;
@@ -1091,7 +1096,8 @@ static void vq_tick(susanin_state *stp, const susanin_config *cfg, time_t now)
         for (k = 0; k < n; k++) {
             const char *aip = vpin_ip(idx[k]);
 
-            if (aip && aip[0] && va_has_pin(aip)) {
+            if (aip && aip[0] && (va_has_pin(aip) ||
+                                  dns_sniff_ip_pinned_always(aip))) {
                 slogf(SL_DEBUG, "VPIN: %s — пин vpn_always, аудит не нужен", aip);
                 vpin_free_idx(idx[k]);
                 continue;

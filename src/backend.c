@@ -151,13 +151,15 @@ static int run_argv_to(char *const argv[], int timeout_ms)
             return -1;
         if (waited >= timeout_ms) {
             /* Завис (обычно ждёт xtables-lock): убиваем и говорим об этом —
-             * иначе одно зависание снова валит DNS всей LAN. */
+             * иначе одно зависание снова валит DNS всей LAN. Виновников
+             * снимаем ДО убийства своего процесса: после SIGKILL держатель
+             * lock успевает отпустить набор, и список «кто держал» пуст. */
             char cl[192];
-            kill(pid, SIGKILL);
-            (void)waitpid(pid, &st, 0);
             slogf(SL_WARN, "команда '%s' не уложилась в %d мс — прервана",
                   argv_logline(cl, sizeof(cl), argv), timeout_ms);
             bt_log_lock_holders();
+            kill(pid, SIGKILL);
+            (void)waitpid(pid, &st, 0);
             return -1;
         }
         wait_yield(10);
@@ -344,6 +346,28 @@ static int bt_restore_limit(void)
     return ms;
 }
 
+/* Состояние процесса (S/D/R/Z) — по /proc/<pid>/stat. У «зависшего» ipset
+ * состояние D означает блокировку в ядре (флешка/лок), S — ожидание в
+ * userspace. Разница важна: во втором случае виноват не носитель. */
+static void bt_proc_state(pid_t pid, char *out, size_t n)
+{
+    char path[64], buf[128];
+    FILE *f;
+    int st = 0;
+
+    snprintf(out, n, "?");
+    snprintf(path, sizeof path, "/proc/%ld/stat", (long)pid);
+    f = fopen(path, "r");
+    if (!f)
+        return;
+    if (fgets(buf, sizeof buf, f)) {
+        char *p = strrchr(buf, ')');
+        if (p && sscanf(p + 1, " %c", (char *)&st) == 1)
+            snprintf(out, n, "%c", st);
+    }
+    fclose(f);
+}
+
 /* Кто ещё держит ipset. На таймауте restore это единственный способ понять
  * причину: ipset лочит наборы глобально, и «завис» обычно не наш процесс, а
  * ожидание чужого (NDM при пересборке NAT, наша же команда, застрявшая на
@@ -508,6 +532,15 @@ static int bt_run_restore(char *err, size_t errsz)
                 break;
             }
             if (waited >= limit) {
+                char cst[8];
+
+                /* Диагностику снимаем ДО SIGKILL: после него держатель lock
+                 * успевает отпустить наборы, и список виновников пуст. */
+                bt_proc_state(pid, cst, sizeof cst);
+                slogf(SL_WARN, "ipset restore не уложился в %d мс (пачка %zu "
+                               "байт, процесс в состоянии %s)",
+                      limit, g_bt_len, cst);
+                bt_log_lock_holders();
                 kill(pid, SIGKILL);
                 waitpid(pid, NULL, 0);
                 timedout = 1;

@@ -621,6 +621,25 @@ void va_pick_resolver(const susanin_config *cfg, char *out, size_t n)
         snprintf(out, n, "%.63s", cfg->vpn_always_dns);
         return;
     }
+    /* AY: домены списка надо резолвить ЧЕРЕЗ ТУННЕЛЬ. Через резолвер
+     * провайдера заблокированные имена отдают заглушку (0.0.0.0/127.0.0.1)
+     * или пустой ответ — такой ответ отвергается как подмена, счётчик
+     * failures растёт, пина нет, и домен из списка ходит напрямую (x.com:
+     * «dom x.com 3 0» в кэше и ни одного IP в наборах). Туннельный DNS —
+     * адрес сервера .1 в той же /24, что и адрес клиента в туннеле. */
+    if (!strcmp(cfg->egress_type, "ay") && cfg->ay_tun_ip[0]) {
+        char buf[32], *slash;
+
+        snprintf(buf, sizeof(buf), "%s", cfg->ay_tun_ip);
+        slash = strchr(buf, '/');
+        if (slash)
+            *slash = '\0';
+        if (inet_pton(AF_INET, buf, &a) == 1) {
+            a.s_addr = htonl((ntohl(a.s_addr) & 0xffffff00UL) | 1UL);
+            if (inet_ntop(AF_INET, &a, out, n) != NULL)
+                return;
+        }
+    }
     resolv_server(out, n);
     if (!out[0] || strcmp(out, "127.0.0.1") == 0) {
         /* Локальная петля (NDM) или пусто: пробуем адрес LAN-моста —

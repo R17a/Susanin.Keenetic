@@ -890,6 +890,47 @@ int dns_sniff_is_soft_domain(const susanin_config *cfg, const char *dom)
     return list_match(0, cfg->vpn_always_file, dom) == 2;
 }
 
+/* 1 — адрес запинен именно политикой vpn_always (домен из списка, не мягкая
+ * запись). Нужен аудиту пинов: dns-sniff пинит свежий edge-адрес раньше, чем
+ * va_refresh отресолвит домен, поэтому в списке «наших» пинов vpn_always
+ * такого адреса ещё нет, и пин считался выученным (аудит его снимал, адрес
+ * уходил напрямую и резался). Проверяем по таблице «домен -> IP»: там
+ * вердикт по списку уже посчитан (v_always) и живёт вместе с TTL записи. */
+int dns_sniff_ip_pinned_always(const char *ip)
+{
+    int i;
+    time_t now = time(NULL);
+
+    if (!ip || !ip[0])
+        return 0;
+    for (i = 0; i < DNS_MAX_ENTRIES; i++) {
+        dns_entry *e = &g_tab[i];
+        if (!e->domain[0] || e->expire <= now || !e->pinned)
+            continue;
+        if (strcmp(e->ip, ip) != 0)
+            continue;
+        if (e->v_always == 1 && !e->v_soft)
+            return 1;
+    }
+    return 0;
+}
+
+/* Пин снят извне (аудит пинов, GC, ручная чистка ipset): сбрасываем флаг у
+ * записей этого адреса, иначе dns-sniff считал домен уже запиненным и больше
+ * не подтверждал пин — адрес оставался без VPN до истечения записи. */
+void dns_sniff_forget_pin(const char *ip)
+{
+    int i;
+
+    if (!ip || !ip[0])
+        return;
+    for (i = 0; i < DNS_MAX_ENTRIES; i++) {
+        if (g_tab[i].domain[0] && g_tab[i].pinned &&
+            strcmp(g_tab[i].ip, ip) == 0)
+            g_tab[i].pinned = 0;
+    }
+}
+
 /* Внешний источник имени (SNI из TLS ClientHello): кладём пару «домен -> IP»
  * в ту же таблицу, что и DNS-ответы, помечая источник как более слабый:
  * это самоутверждение клиента. Дальше всё работает единообразно: списки

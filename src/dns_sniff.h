@@ -92,4 +92,15 @@ int  dns_sniff_note_name(const char *domain, const char *ip, int ttl);
  * /opt/susanin/var/ru-in-vpn для панели; вызывать из reconcile. */
 void dns_sniff_ru_audit(const susanin_config *cfg);
 
+/* 1 — адрес запинен именно политикой vpn_always (домен из списка, не мягкая
+ * запись ?domain). Аудит пинов спрашивает это, чтобы не снимать решение
+ * оператора: dns-sniff пинит свежий edge-адрес раньше, чем va_refresh
+ * отресолвит домен, и в списке «наших» пинов vpn_always такого адреса ещё
+ * нет — без этой проверки пин считался выученным и снимался. */
+int  dns_sniff_ip_pinned_always(const char *ip);
+
+/* Пин снят извне: сбросить флаг «уже запинен» у записей этого адреса, чтобы
+ * dns-sniff подтвердил пин заново при следующем запросе домена. */
+void dns_sniff_forget_pin(const char *ip);
+
 #endif
