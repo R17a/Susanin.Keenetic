@@ -396,6 +396,15 @@ static int tun_open(const char *ifname, int mtu, const struct in_addr *addr,
         return -1;
     }
 
+    /* Очередь tun: при qlen=500 пики видео (4 МБ/с на 1150-байтных пакетах)
+     * переполняют её, дропы бьют по всем потокам сразу, включая DNS — отсюда
+     * «туннель не отвечает на DNS» и подтормаживания. 1000 пакетов даёт запас
+     * на всплеск без заметной лишней задержки. */
+    memset(&ifr, 0, sizeof ifr);
+    snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+    ifr.ifr_qlen = 1000;
+    (void)ioctl(ctl, SIOCSIFTXQLEN, &ifr);
+
     memset(&sin, 0, sizeof sin);
     sin.sin_family = AF_INET;
     sin.sin_addr = *addr;

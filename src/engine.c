@@ -332,21 +332,111 @@ static int flow_audit(const susanin_config *cfg, susanin_state *st,
     return killed;
 }
 
+/* Порог «идёт активная передача». Ниже него поток считается начатым/служебным:
+ * такой сбросить дёшево, видео он не несёт. */
+#define CT_ACTIVE_BYTES (1024UL * 1024UL)
+
+/* Последний снимок conntrack — нужен проверкам «к адресу идёт передача?» из
+ * аудита пинов (там нет своего списка потоков). */
+static const ct_flow *g_ct;
+static int g_ct_n;
+
+/* Сколько раз аудит откладывал снятие пина для слота: без потолка адрес с
+ * постоянным трафиком никогда не вернулся бы на прямой путь. */
+static unsigned char g_vpin_busy[VPIN_MAX];
+
+/* Суммарный объём передачи к адресу по текущему снимку (обе стороны). */
+static unsigned long ct_ip_bytes(const char *ip)
+{
+    unsigned long sum = 0;
+    int i;
+
+    if (!g_ct || !ip || !ip[0])
+        return 0;
+    for (i = 0; i < g_ct_n; i++) {
+        const ct_flow *f = &g_ct[i];
+        if (strcmp(f->dst, ip) != 0 && strcmp(f->src, ip) != 0)
+            continue;
+        sum += f->ob + f->rb;
+    }
+    return sum;
+}
+
+/* Клиенты, у которых есть поток к адресу (до трёх через запятую). Нужно для
+ * журнала: без источника «сняли пин у 142.251.x» не отличить «мешало видео у
+ * телевизора» от «фоновый запрос телефона». */
+static void ct_ip_clients(char *out, size_t n, const char *ip)
+{
+    int i, shown = 0;
+
+    if (!out || n == 0)
+        return;
+    out[0] = '\0';
+    if (!g_ct || !ip || !ip[0])
+        return;
+    for (i = 0; i < g_ct_n && shown < 3; i++) {
+        const ct_flow *f = &g_ct[i];
+        size_t l;
+
+        if (strcmp(f->dst, ip) != 0 || !f->src[0])
+            continue;
+        if (shown)
+            strncat(out, ",", n - strlen(out) - 1);
+        l = strlen(out);
+        snprintf(out + l, n - l, "%s", f->src);
+        shown++;
+    }
+}
+
+/* Снятие пина рвёт conntrack адреса (vq_unpin → backend_ct_flush_ip). Если к
+ * нему идёт активная передача — это остановит видео. Откладываем, но не больше
+ * трёх раз подряд: иначе адрес с постоянным трафиком не вернётся на прямой. */
+static int vpin_busy_defer(int idx, const char *ip)
+{
+    if (ct_ip_bytes(ip) < CT_ACTIVE_BYTES)
+        return 0;
+    if (idx < 0 || idx >= VPIN_MAX)
+        return 1;
+    if (g_vpin_busy[idx]++ < 3) {
+        slogf(SL_DEBUG, "VPIN: %s — идёт передача, снятие пина отложено (%d/3)",
+              ip, g_vpin_busy[idx]);
+        return 1;
+    }
+    g_vpin_busy[idx] = 0;
+    return 0;
+}
+
 /* После восстановления правил: сессии, начатые в окне, остались на прямом пути
  * (REDIRECT/TPROXY/ip rule видят только первый пакет потока). Рвём их
  * conntrack, но не чаще раза в 10 минут — проверка может сработать повторно, а
- * каждый сброс — это все VPN-соединения заново. */
+ * каждый сброс — это все VPN-соединения заново.
+ *
+ * И рвём НЕ все: поток с набранными мегабайтами — это активная передача
+ * (видео/загрузка), и сброс conntrack гарантированно останавливает картинку.
+ * Такие потоки не трогаем: если маршрут действительно сломан, они умрут сами
+ * по таймауту TCP, а если правило вернули — продолжат работать. */
 static void reprov_ct_purge(const susanin_config *cfg, const char *why,
-                            time_t now, time_t *last)
+                            time_t now, time_t *last,
+                            const ct_flow *flows, int n)
 {
+    int i, killed = 0;
+
     if (!backend_why_is_redirect(why))
         return;
     if (*last && now - *last < 600)
         return;
     *last = now;
-    slogf(SL_WARN, "датаплейн: пропало «%s» — помеченные потоки могли уйти "
-                   "напрямую, сбрасываю их conntrack", why);
-    backend_ct_flush_vpn(cfg);
+    for (i = 0; i < n && killed < 64; i++) {
+        const ct_flow *f = &flows[i];
+        if (!f->ctmark || (f->ctmark & cfg->mark_mask) != cfg->mark_ok)
+            continue;
+        if (f->ob + f->rb >= CT_ACTIVE_BYTES)
+            continue;               /* идёт передача — не рвём */
+        backend_ct_delete(f);
+        killed++;
+    }
+    slogf(SL_WARN, "датаплейн: пропало «%s» — сброшено %d помеченных потоков "
+                   "(активные передачи не трогаем)", why, killed);
 }
 
 /* vpn_never: уже помеченные (VPN) потоки к «прямым» адресам. never_state_clean()
@@ -877,7 +967,10 @@ static void vq_apply(susanin_state *stp, const susanin_config *cfg,
             return;
         }
         /* Снятие пина — решение с трафик-эффектом: при дефолтном
-         * log_level=warn оно обязано быть видно в логе. */
+         * log_level=warn оно обязано быть видно в логе. Но если к адресу идёт
+         * передача, сначала откладываем (иначе рвём видео). */
+        if (vpin_busy_defer(i, ip))
+            return;
         vpin_bump(ok == VPIN_PROBE_OK ? 1 : 0);
         slogf(SL_WARN, "VPIN: %s — %s через туннель (%d мс), два промаха подряд, "
               "возвращаю напрямую", ip,
@@ -911,8 +1004,20 @@ static void vq_apply(susanin_state *stp, const susanin_config *cfg,
             vpin_free_idx(i);
             return;
         }
+        /* Возврат на прямой рвёт conntrack адреса — при активной передаче
+         * откладываем, иначе видео встанет. */
+        if (vpin_busy_defer(i, ip))
+            return;
         vpin_bump(2);
-        slogf(SL_WARN, "VPIN: %s — прямой путь снова жив, снимаю VPN-пин", ip);
+        {
+            char cl[96], suf[128];
+
+            ct_ip_clients(cl, sizeof(cl), ip);
+            snprintf(suf, sizeof(suf), "%s%s%s",
+                     cl[0] ? " (клиенты: " : "", cl, cl[0] ? ")" : "");
+            slogf(SL_WARN, "VPIN: %s — прямой путь снова жив, снимаю VPN-пин%s",
+                  ip, suf);
+        }
         vq_unpin(stp, cfg, ip, now);
         vpin_released(ip, now);
         vpin_free_idx(i);
@@ -2200,6 +2305,8 @@ int engine_run(susanin_config *cfg, const char *conf_path)
             }
         }
 
+        g_ct = L.v;
+        g_ct_n = L.n;
         vq_tick(&st, cfg, now);   /* аудит пинов автообучения: жив ли путь через туннель */
 
         /* AY: обновить снимок состояния для панели и, если клиент не поднят
@@ -2706,7 +2813,7 @@ int engine_run(susanin_config *cfg, const char *conf_path)
                          * оставлял адреса vpn_always без пина — поток успевал
                          * уйти напрямую. Списки только помечаем «грязными». */
                         sweep_direct(cfg, &st, L.v, L.n);
-                        reprov_ct_purge(cfg, why, now, &last_ct_purge);
+                        reprov_ct_purge(cfg, why, now, &last_ct_purge, L.v, L.n);
                         va_mark_dirty(va);
                         vn_mark_dirty(nv);
                         last_force = 0;
@@ -2836,7 +2943,7 @@ int engine_run(susanin_config *cfg, const char *conf_path)
                          * ipset'ы не теряются, а flush давал churn и окно без
                          * пинов vpn_always (см. fast re-provision выше). */
                         sweep_direct(cfg, &st, L.v, L.n);
-                        reprov_ct_purge(cfg, why2, now, &last_ct_purge);
+                        reprov_ct_purge(cfg, why2, now, &last_ct_purge, L.v, L.n);
                         last_force = 0;
                         va_mark_dirty(va);
                         vn_mark_dirty(nv);
