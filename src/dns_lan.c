@@ -47,7 +47,15 @@
 #define DNS_LAN_MAX_UP 4
 
 #define DL_T_LOCAL_MS   400
-#define DL_T_TUNNEL_MS  1200
+/* Ожидание ответа через туннель. 1200 мс было впритык: при переполнении
+ * очереди tun (пики видео/выгрузок) пакет стоит в ней дольше, запрос
+ * считался неудачным, три таких подряд открывали размыкатель на 2 минуты —
+ * и все клиенты на это время получали ответы локально/напрямую. 2500 мс
+ * остаются ниже клиентского таймаута (5 с) и переживают всплеск. */
+#define DL_T_TUNNEL_MS  2500
+/* Сколько подряд неудач через туннель открывают размыкатель. 3 срабатывало
+ * на случайном всплеске; 5 — уже похоже на реальный отказ. */
+#define DL_TUN_STREAK_MAX 5
 #define DL_T_DIRECT_MS  800
 #define DL_T_SOCKS_MS   15000   /* весь обмен DNS-over-TCP: connect+handshake+ответ */
 #define DL_T_QUEUE_MS   20000   /* сколько запрос может ждать очереди к туннелю */
@@ -859,7 +867,7 @@ static void dl_tunnel_failed(void)
         g_tun_streak = 0;
     }
     g_tun_streak++;
-    if (g_tun_streak >= 3 && !dl_tunnel_down()) {
+    if (g_tun_streak >= DL_TUN_STREAK_MAX && !dl_tunnel_down()) {
         g_tun_until = now + 120;
         g_tun_streak = 0;
         dl_warn("туннель не отвечает на DNS — 2 мин без эскалации, "
