@@ -61,6 +61,11 @@ int vpin_note(const char *ip, unsigned short port, int udp, time_t now);
 #define VPIN_BOUNCE_S  (3 * 3600)
 void vpin_released(const char *ip, time_t now);
 
+/* Возвращали ли адрес на прямой недавно (окно VPIN_BACK_COOLDOWN_S, 20 мин)
+ * или возврат ещё ожидает очереди. 1 — снова на прямой не возвращаем: каждый
+ * возврат рвёт conntrack адреса, то есть живые соединения. */
+int vpin_back_recent(const char *ip, time_t now);
+
 /* Латентность последней удачной туннельной пробы (мс), запоминаемая при
  * переходе Q_VPN -> Q_DIRECT: возврат разрешён только прямому пути, который
  * не медленнее этого значения с запасом. 0 — измерения не было. */

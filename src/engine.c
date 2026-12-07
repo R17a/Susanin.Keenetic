@@ -1004,6 +1004,14 @@ static void vq_apply(susanin_state *stp, const susanin_config *cfg,
             vpin_free_idx(i);
             return;
         }
+        /* Недавно уже возвращали — второй раз в окне не трогаем: каждый
+         * возврат рвёт conntrack адреса и живые соединения за ним. */
+        if (vpin_back_recent(ip, now)) {
+            slogf(SL_DEBUG, "VPIN: %s — возврат был меньше 20 мин назад, "
+                  "оставляю в VPN", ip);
+            vpin_set(i, VPIN_Q_DIRECT, now);
+            return;
+        }
         /* Возврат на прямой рвёт conntrack адреса — при активной передаче
          * откладываем, иначе видео встанет. */
         if (vpin_busy_defer(i, ip))

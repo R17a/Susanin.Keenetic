@@ -79,6 +79,31 @@ static int rel_take(const char *ip)
     return oldest;
 }
 
+/* Сколько адрес остаётся в VPN после возврата на прямой, прежде чем его можно
+ * вернуть снова. Каждый возврат рвёт conntrack адреса (backend_ct_flush_ip),
+ * то есть живые соединения: поток к CDN посреди видео обрывается. За сутки
+ * набегало около 400 возвратов — это много лишних обрывов. */
+#define VPIN_BACK_COOLDOWN_S (20 * 60)
+
+/* Возвращали ли адрес на прямой недавно (или возврат ещё ожидает очереди).
+ * 1 — трогать нельзя, пусть посидит в VPN. */
+int vpin_back_recent(const char *ip, time_t now)
+{
+    int i;
+
+    if (!ip || !ip[0])
+        return 0;
+    for (i = 0; i < VPIN_REL; i++) {
+        if (strcmp(rel[i].ip, ip) != 0)
+            continue;
+        if (rel[i].pending)
+            return 1;
+        if (rel[i].released_at && now - rel[i].released_at < VPIN_BACK_COOLDOWN_S)
+            return 1;
+    }
+    return 0;
+}
+
 void vpin_released(const char *ip, time_t now)
 {
     int i;
