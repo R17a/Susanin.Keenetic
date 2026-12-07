@@ -2292,10 +2292,14 @@ int engine_run(susanin_config *cfg, const char *conf_path)
          * главный цикл: пиннинг идёт через батч ipset, который принадлежит ему. */
         if (cfg->dns_lan && cfg->dns_lan_pin && dns_lan_pins_pending()) {
             char pips[4][16], pnames[4][64];
-            int got = dns_lan_drain_pins(pips, pnames, 4), k;
+            int got = dns_lan_drain_pins(pips, pnames, 8), k;
 
             for (k = 0; k < got; k++) {
                 if (backend_ok_pin_add(cfg, pips[k], cfg->ok_ttl) == 0) {
+                    /* Запоминаем пару «домен -> адрес» и в DNS-сниффинге: по ней
+                     * аудит пинов видит, что адрес запинен политикой vpn_always,
+                     * и не снимает его пробой «прямой жив». */
+                    dns_sniff_note_name(pnames[k], pips[k], (int)cfg->ok_ttl);
                     slogf(SL_INFO, "dns_lan: подмена %s — адрес %s из туннеля запинен",
                           pnames[k], pips[k]);
                 } else {

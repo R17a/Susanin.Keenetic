@@ -3,6 +3,7 @@
 #include "backend.h"
 #include "config.h"
 #include "log.h"
+#include "vpn_always.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -187,7 +188,7 @@ static void *dl_thread_main(void *arg);
  * ipset, который принадлежит главному циклу, поэтому поток только складывает
  * заявки, а применяет их движок. Частота низкая (только на подменённых
  * доменах), мьютекса достаточно. */
-#define DL_PIN_QUEUE 16
+#define DL_PIN_QUEUE 64
 typedef struct {
     char ip[16];
     char name[64];
@@ -643,14 +644,19 @@ static void dl_pin_enqueue(const char *name, const char *ip)
     pthread_mutex_unlock(&g_pin_mu);
 }
 
-/* Разобрать A-записи ответа из туннеля и поставить заявки на пин. Только если
- * запрос эскалирован именно из-за подмены: при штатном ответе локального
- * резолвера и при обменах без smart-режима пиннинг не нужен. */
+/* Разобрать A-записи ответа и поставить заявки на пин. Пиним два случая:
+ * (1) запрос эскалирован из-за подмены — адрес из туннеля рабочий;
+ * (2) домен есть в vpn_always — тогда нужны ВСЕ его адреса из выдачи, а не
+ * только те, что успел отресолвить сам список: многоадресные имена (CDN,
+ * anycast) отдают разные наборы, и «лишние» адреса уходили напрямую под
+ * троттлинг (www.youtube.com: 8 адресов, запинен был один). */
 static void dl_pins_from_answer(const dl_pend *p, const unsigned char *m, int len)
 {
     int qd, an, off = 12, i;
 
-    if (!g_cfg || !g_cfg->dns_lan_pin || !p->esc_sub)
+    if (!g_cfg || !g_cfg->dns_lan_pin)
+        return;
+    if (!p->esc_sub && !va_domain_listed(p->name))
         return;
     if (len < 12 || (m[3] & 0x0f) != 0)
         return;                 /* не NOERROR — пинить нечего */

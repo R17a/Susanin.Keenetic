@@ -118,6 +118,41 @@ int va_has_pin(const char *ip)
     return 0;
 }
 
+/* Домен есть в списке как жёсткая запись (не ?мягкая, не CIDR). Нужен
+ * DNS-форвардеру: адреса из ответа такому домену надо пинить ВСЕ, а не только
+ * те, что успел отресолвить сам список. Многоадресные имена (CDN/anycast)
+ * отдают разные наборы адресов, и «лишние» уходили напрямую под троттлинг —
+ * www.youtube.com отдаёт 8 адресов, а запинен был один. */
+int va_domain_listed(const char *name)
+{
+    int i;
+
+    if (!g_va || !name || !name[0])
+        return 0;
+    for (i = 0; i < g_va->nd; i++) {
+        const va_dom *d = &g_va->dom[i];
+
+        if (d->is_net || d->soft || !d->name[0])
+            continue;
+        if (!d->wild) {
+            if (!strcmp(d->name, name))
+                return 1;
+            continue;
+        }
+        /* *.domain: сам домен и всё, что ниже него. */
+        if (!strcmp(d->name, name))
+            return 1;
+        {
+            size_t pl = strlen(d->name), nl = strlen(name);
+
+            if (nl > pl && name[nl - pl - 1] == '.' &&
+                !strcmp(name + nl - pl, d->name))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 vpn_always *va_new(void)
 {
     vpn_always *v = calloc(1, sizeof(vpn_always));
