@@ -57,6 +57,10 @@
 /* Сколько подряд неудач через туннель открывают размыкатель. 3 срабатывало
  * на случайном всплеске; 5 — уже похоже на реальный отказ. */
 #define DL_TUN_STREAK_MAX 5
+
+/* Ожидание ответа через туннель с поправкой на текущую загрузку (объявлено
+ * здесь: используется в dl_step раньше определения). */
+static int dl_tun_timeout_ms(void);
 #define DL_T_DIRECT_MS  800
 #define DL_T_SOCKS_MS   15000   /* весь обмен DNS-over-TCP: connect+handshake+ответ */
 #define DL_T_QUEUE_MS   20000   /* сколько запрос может ждать очереди к туннелю */
@@ -1717,11 +1721,12 @@ static void dl_expire(void)
              * ожидания (см. audit п.7). */
             if (g_tcp_active < DL_MAX_TCP)
                 dl_pend_send_tunnel(p);
-        } else if (p->state == 1 && age > DL_T_TUNNEL_MS) {
+        } else if (p->state == 1 && age > dl_tun_timeout_ms()) {
             /* Один повтор в туннель до фолбэка: потеря одной датаграммы (а на
              * мобильном/междугороднем канале это штатные 1–3 %) не должна
              * отправлять запрос «напрямую», где в РФ для части домён ни ответа,
-             * ни адреса. Бюджет укладывается в жёсткий: 1200 + 1200 + 800. */
+             * ни адреса. Бюджет укладывается в жёсткий: ожидание + повтор +
+             * прямой путь меньше 4 с. */
             if (g_mode == DL_VIA_IFACE && p->tun_try < 1) {
                 p->tun_try++;
                 dl_pend_send_tunnel(p);
@@ -2100,6 +2105,49 @@ static void *dl_thread_main(void *arg)
     g_thr_on = 0;
     backend_set_yield_cb(dns_lan_poll);
     return NULL;
+}
+
+/* Ожидание ответа через туннель с поправкой на загрузку. DNS и видео идут в
+ * одной AY-сессии: в пиках мелкий запрос стоит в общей очереди заметно дольше
+ * базовых 2,5 с, и это давало ложные SERVFAIL (десятки за час) при полностью
+ * живом канале. Верхняя граница 3,5 с: жёсткий бюджет запроса — 4 с, клиент
+ * обычно ждёт 5 с. В простое остаются базовые 2,5 с, чтобы не тянуть впустую. */
+static int dl_tun_timeout_ms(void)
+{
+    static time_t last_at;
+    static unsigned long long last_bytes;
+    static int ms = DL_T_TUNNEL_MS;
+    unsigned long long b = 0;
+    char path[128];
+    time_t now = time(NULL);
+    FILE *f;
+
+    if (!g_tun_name[0])
+        return ms;
+    if (last_at && now - last_at < 5)
+        return ms;
+    snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/rx_bytes",
+             g_tun_name);
+    f = fopen(path, "r");
+    if (!f)
+        return ms;
+    if (fscanf(f, "%llu", &b) != 1)
+        b = 0;
+    fclose(f);
+    if (b && last_bytes && now > last_at) {
+        unsigned long long rate = (b - last_bytes) /
+                                  (unsigned long long)(now - last_at);
+
+        if (rate > 300ULL * 1024)
+            ms = 3500;
+        else if (rate > 120ULL * 1024)
+            ms = 3000;
+        else
+            ms = DL_T_TUNNEL_MS;
+    }
+    last_bytes = b;
+    last_at = now;
+    return ms;
 }
 
 /* Шаги форвардера. Вызывается либо из тика движка (dns_lan_poll), либо из
