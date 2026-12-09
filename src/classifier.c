@@ -1511,6 +1511,17 @@ static void promote_test(classifier_ctx *ctx, const ct_flow *f, time_t now,
     state_remove(&ctx->st->direct, f->dst);
     if (!promo_ok(cfg, now))
         return;
+    /* Адрес уже в фазе test: он УЖЕ ходит через туннель, а промоушен ниже
+     * заканчивается backend_ct_delete() — то есть рвёт соединение клиента.
+     * При test_ttl в минуты клиент (мессенджер, плеер) не успевает доработать:
+     * каждая новая попытка снова «промоутится» и сбрасывается, соединение
+     * живёт секунды. Мёртвый DC при этом так и не подтверждается. Поэтому
+     * повторно не промоутим и поток не трогаем — решение уже принято, ждём
+     * подтверждения или истечения test_ttl. */
+    if (state_has(st_test(ctx->st, udp), kf, now)) {
+        skip_note(f->src, f->dst, f->dport, now, SK_RECENT);
+        return;
+    }
     state_add(st_test(ctx->st, udp), kf, now, cfg->test_ttl, 0);
     state_remove(st_watch(ctx->st, udp), kf);
     backend_ipset_add_port(cfg, udp, 0, f->dst, flow_port(cfg, f), cfg->test_ttl);
