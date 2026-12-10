@@ -1385,6 +1385,51 @@ static void sc_purge(const susanin_config *cfg, time_t now)
     }
 }
 
+/* Память «чёрная дыра»: адрес, от которого не пришло НИ ОДНОГО пакета на два
+ * SYN подряд. Мессенджеры и плееры перебирают адреса DC/CDN, и каждый раз
+ * начинать с прямого пути — это секунды ожидания на каждую попытку (картинка
+ * «висит», клиент повторяет). Помним адрес 30 минут и сразу держим его в VPN:
+ * за это время прямой путь либо оживёт, либо адрес снова подтвердит, что он
+ * чёрная дыра. Списков это не требует — решение по факту трафика. */
+#define BH_SLOTS 128
+#define BH_TTL   (30 * 60)
+static struct {
+    char ip[16];
+    time_t until;
+} g_bh[BH_SLOTS];
+
+static int bh_has(const char *ip, time_t now)
+{
+    int i;
+
+    if (!ip || !ip[0])
+        return 0;
+    for (i = 0; i < BH_SLOTS; i++)
+        if (g_bh[i].ip[0] && g_bh[i].until > now && !strcmp(g_bh[i].ip, ip))
+            return 1;
+    return 0;
+}
+
+static void bh_set(const char *ip, time_t now)
+{
+    int i, free_slot = -1, oldest = 0;
+
+    if (!ip || !ip[0])
+        return;
+    for (i = 0; i < BH_SLOTS; i++) {
+        if (!g_bh[i].ip[0] || g_bh[i].until <= now) {
+            free_slot = i;
+            break;
+        }
+        if (g_bh[i].until < g_bh[oldest].until)
+            oldest = i;
+    }
+    if (free_slot < 0)
+        free_slot = oldest;
+    snprintf(g_bh[free_slot].ip, sizeof(g_bh[free_slot].ip), "%s", ip);
+    g_bh[free_slot].until = now + BH_TTL;
+}
+
 static void promote_test(classifier_ctx *ctx, const ct_flow *f, time_t now,
                          const char *stage, const char *reason)
 {
@@ -1443,8 +1488,13 @@ static void promote_test(classifier_ctx *ctx, const ct_flow *f, time_t now,
          * попадает в туннель. Мессенджеры и плееры от этого «подвисают» на
          * старте: соединение висит секунды, клиент успевает повторить попытку.
          * Доказательство клиента сильнее — заворачиваем сразу. */
-        if (!evid && f->op >= 2 && f->rp == 0)
+        /* Ни одного пакета в ответ на два SYN: адрес — чёрная дыра. Запоминаем
+         * его на 30 минут (см. g_bh) — дальнейшие промоушены этого адреса
+         * пойдут сразу в ok, без фазы пробы и без ожидания прямого пути. */
+        if (!evid && f->op >= 2 && f->rp == 0) {
             evid = 1;
+            bh_set(f->dst, now);
+        }
         if (evid) {
             /* Гибель соединений клиента — более сильное доказательство, чем
              * один connect() с роутера: блокируют трафик клиента, а не наш
@@ -1530,9 +1580,18 @@ static void promote_test(classifier_ctx *ctx, const ct_flow *f, time_t now,
         skip_note(f->src, f->dst, f->dport, now, SK_RECENT);
         return;
     }
-    state_add(st_test(ctx->st, udp), kf, now, cfg->test_ttl, 0);
+    /* Адрес, недавно показавший себя чёрной дырой, сразу получает
+     * подтверждённый пин: фаза пробы для него — только лишние секунды
+     * ожидания у клиента (он успевает повторить попытку и сдаться). */
+    if (bh_has(f->dst, now)) {
+        state_add(st_ok(ctx->st, udp), kf, now, BH_TTL, 0);
+        backend_ipset_add_port(cfg, udp, 1, f->dst, flow_port(cfg, f), BH_TTL);
+    } else {
+        state_add(st_test(ctx->st, udp), kf, now, cfg->test_ttl, 0);
+        backend_ipset_add_port(cfg, udp, 0, f->dst, flow_port(cfg, f),
+                               cfg->test_ttl);
+    }
     state_remove(st_watch(ctx->st, udp), kf);
-    backend_ipset_add_port(cfg, udp, 0, f->dst, flow_port(cfg, f), cfg->test_ttl);
     g_clf_events++;
     /* r5.3: домен в событии обучения — «почему этот IP уехал» читается из
      * лога без why-разбора (sniffer знает, кому адрес принадлежал). */
