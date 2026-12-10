@@ -1426,7 +1426,10 @@ static void bh_set(const char *ip, time_t now)
     }
     if (free_slot < 0)
         free_slot = oldest;
-    snprintf(g_bh[free_slot].ip, sizeof(g_bh[free_slot].ip), "%s", ip);
+    /* Точность 15 символов — адрес IPv4. Без неё gcc с FORTIFY (x86_64)
+     * доказывает возможное переполнение 16-байтного поля копией из char[64]
+     * и валит сборку: -Werror=format-truncation. */
+    snprintf(g_bh[free_slot].ip, sizeof(g_bh[free_slot].ip), "%.15s", ip);
     g_bh[free_slot].until = now + BH_TTL;
 }
 
