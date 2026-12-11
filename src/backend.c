@@ -189,6 +189,10 @@ static int run_argv(char *const argv[])
 
 #define BT_PATH "/tmp/susanin-ipset.batch"
 #define BT_MAX (1024 * 1024)
+/* Порог «мало памяти» для тяжёлых операций (пачка ipset, провижн): ниже него
+ * на этом классе устройств процессы уходят в I/O-шторм (состояние D), скрипты
+ * падают по таймауту, и датаплейн разваливается. Лучше переждать. */
+#define BT_MEM_LOW_KB 10000
 /* Пауза после зависания restore и потолок её удвоения. Первый срок короткий:
  * чаще всего lock держит чужая короткая операция (NDM при пересборке NAT или
  * наша же команда), и 30 с паузы означали полминуты без пинов; при повторах
@@ -713,12 +717,58 @@ static void bt_maybe_resume(void)
     slogf(SL_WARN, "батч ipset восстановлен без перезапуска агента");
 }
 
+/* Свободная память, КБ (/proc/meminfo MemAvailable, иначе MemFree). */
+long backend_mem_avail_kb(void)
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[128];
+    long avail = -1, freemem = -1;
+
+    if (!f)
+        return -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (!strncmp(line, "MemAvailable:", 13))
+            avail = strtol(line + 13, NULL, 10);
+        else if (!strncmp(line, "MemFree:", 8))
+            freemem = strtol(line + 8, NULL, 10);
+    }
+    fclose(f);
+    return avail >= 0 ? avail : freemem;
+}
+
+/* Нехватка памяти: на этом классе устройств тяжёлые пачки ipset и провижн при
+ * нехватке уходят в I/O-шторм (процессы висят в D, скрипты падают по таймауту,
+ * датаплейн разваливается). Порог — с запасом на самую большую пачку. */
+int backend_mem_low(void)
+{
+    long kb = backend_mem_avail_kb();
+
+    return kb >= 0 && kb < BT_MEM_LOW_KB;
+}
+
 static int bt_flush(void)
 {
     char err[256];
     int rc;
     if (!g_bt_len)
         return 0;
+    /* Мало памяти — пачку не отправляем: ipset на таком устройстве при
+     * нехватке памяти зависает в D, и мы получим ровно тот шторм, от которого
+     * защищаемся. Забираем буфер себе и вернёмся через короткую паузу. */
+    if (backend_mem_low()) {
+        static time_t mem_warned;
+        time_t now = time(NULL);
+
+        if (!mem_warned || now - mem_warned >= 300) {
+            mem_warned = now;
+            slogf(SL_WARN, "мало свободной памяти (%ld КБ) — пачка ipset "
+                  "отложена до освобождения", backend_mem_avail_kb());
+        }
+        g_bt_paused = 1;
+        g_bt_pause_ms = 3000;
+        g_bt_retry_at = bt_now_ms() + g_bt_pause_ms;
+        return 0;
+    }
     if (bt_write_file() != 0) {
         g_bt_len = 0;
         return -1;

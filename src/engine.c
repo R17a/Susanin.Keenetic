@@ -2801,7 +2801,19 @@ int engine_run(susanin_config *cfg, const char *conf_path)
             char why[64] = "";
 
             last_dpfast = now;
-            if (!backend_ready_why(cfg, &unk, why, sizeof(why))) {
+            /* Мало памяти — не запускаем провижн: скрипты и ipset на 128 МБ
+             * роутере при нехватке памяти уходят в I/O-шторм (процессы в
+             * состоянии D), падают по таймауту и разваливают датаплейн. Лучше
+             * подождать: пересоберём, когда память освободится. */
+            if (backend_mem_low()) {
+                static time_t mem_warned;
+                if (!mem_warned || now - mem_warned >= 300) {
+                    mem_warned = now;
+                    slogf(SL_WARN, "мало свободной памяти (%ld КБ) — провижн "
+                          "отложен, жду освобождения", backend_mem_avail_kb());
+                }
+                next_dp_try = now + 20;
+            } else if (!backend_ready_why(cfg, &unk, why, sizeof(why))) {
                 char rsn[128];
                 /* Пропала только DNS-цепочка (её сносит каждая пересборка
                  * nat у NDM) — полный пересбор датаплейна тут лишний: он

@@ -93,6 +93,15 @@ void backend_ipset_value(const susanin_config *c, const char *ip, int port,
  * матчится по dst (адрес целиком, без порта). Так пины продолжают работать,
  * когда ok/test стали парами hash:ip,port. */
 int backend_ok_pin_add(const susanin_config *c, const char *ip, int ttl);
+
+/* Свободная память, КБ (MemAvailable из /proc/meminfo; -1 — прочитать не
+ * удалось). Нужна предохранителю: тяжёлые операции при нехватке памяти
+ * уходят в I/O-шторм и разваливают датаплейн. */
+long backend_mem_avail_kb(void);
+
+/* 1 — памяти меньше порога BT_MEM_LOW_KB: тяжёлые операции (пачка ipset,
+ * провижн) откладываются до освобождения. */
+int backend_mem_low(void);
 int backend_ok_pin_del(const susanin_config *c, const char *ip);
 
 /* Наш ли это Xray по командной строке (argv, элементы разделены пробелами):
