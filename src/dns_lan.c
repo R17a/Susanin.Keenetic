@@ -142,6 +142,10 @@ static dl_entry g_cache[DNS_LAN_CACHE];
 static dl_pend g_pend[DNS_LAN_PEND];
 static unsigned long g_q_total, g_q_cache, g_q_local, g_q_tunnel, g_q_direct;
 static unsigned long g_q_fail, g_q_escalate;
+/* Отказы по стадиям: нужны, чтобы отличить «медленный туннель» от «не ответил
+ * локальный резолвер» и от исчерпания жёсткого бюджета. Без разделения причина
+ * роста fail не видна (счётчик общий). */
+static unsigned long g_f_tun, g_f_dir, g_f_hard, g_f_queue;
 static unsigned long g_q_junk;
 static unsigned long g_q_subst;   /* ушли в туннель по памяти подмены */
 
@@ -214,6 +218,7 @@ static void dl_stats_reset(void)
     g_q_fail = g_q_escalate = g_q_junk = 0;
     g_q_blocked = 0;
     g_q_subst = 0;
+    g_f_tun = g_f_dir = g_f_hard = g_f_queue = 0;
 }
 
 /* Редкий WARN: причины отказа, чтобы не гадать по «нет ответа». */
@@ -1697,6 +1702,7 @@ static void dl_expire(void)
         if (p->born_ms && now - p->born_ms > DL_T_HARD_MS) {
             char nm[96];
             g_q_fail++;
+            g_f_hard++;
             dl_name_fmt(nm, sizeof(nm), p->name);
             dl_warn("запрос дольше %d мс — SERVFAIL клиенту (%s)",
                     DL_T_HARD_MS, nm);
@@ -1706,6 +1712,7 @@ static void dl_expire(void)
         if (p->state == 0 && age > DL_T_QUEUE_MS) {
             char nm[96];
             g_q_fail++;
+            g_f_queue++;
             dl_name_fmt(nm, sizeof(nm), p->name);
             dl_warn("очередь к туннелю переполнена (%s)", nm);
             dl_pend_fail(p, 2);
@@ -1732,6 +1739,7 @@ static void dl_expire(void)
                 dl_pend_send_tunnel(p);
             } else {
                 dl_tunnel_failed();
+                g_f_tun++;
                 if (g_cfg->dns_lan_fallback)
                     dl_pend_send_direct(p);
                 else {
@@ -1742,6 +1750,7 @@ static void dl_expire(void)
         } else if (p->state == 2 && age > DL_T_DIRECT_MS) {
             char nm[96];
             g_q_fail++;
+            g_f_dir++;
             dl_name_fmt(nm, sizeof(nm), p->name);
             dl_warn("прямой upstream не ответил (%s, %s)",
                     g_mode == DL_VIA_SOCKS ? "socks-tcp" :
@@ -2264,12 +2273,15 @@ int dns_lan_stats(char *out, size_t n)
         return 0;
     snprintf(out, n, "listen=%d via=%s upstreams=%d queries=%lu cached=%lu "
              "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu "
+             "f_tun=%lu f_dir=%lu f_hard=%lu f_queue=%lu "
              "subst=%lu junk=%lu blocked=%lu pend=%d",
              g_fd >= 0 ? DNS_LAN_PORT : 0,
              g_mode == DL_VIA_SOCKS ? "socks-tcp" :
              g_mode == DL_VIA_IFACE ? g_tun_name : "direct",
              g_up_n, g_q_total, g_q_cache, g_q_local, g_q_escalate,
-             g_q_tunnel, g_q_direct, g_q_fail, g_q_subst, g_q_junk,
+             g_q_tunnel, g_q_direct, g_q_fail,
+             g_f_tun, g_f_dir, g_f_hard, g_f_queue,
+             g_q_subst, g_q_junk,
              g_q_blocked, dns_lan_pending());
     return (int)g_q_total;
 }
