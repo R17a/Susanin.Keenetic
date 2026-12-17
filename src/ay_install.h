@@ -38,6 +38,15 @@ int ayi_job_running(void);
 int ayi_start(const susanin_config *cfg, const char *addr, const char *password,
               int docker, const char *lang, char *err, size_t esz);
 
+/* То же с явной операцией: "install" (поставить на новый сервер),
+ * "update" (переустановить набор на уже настроенном сервере — тот же адрес
+ * разрешён, ключ и конфиг на сервере сохраняются) или "remove" (остановить
+ * и удалить службу на сервере, на роутере отключить AY и очистить
+ * ay_server/ay_key). Пусто/NULL = "install". */
+int ayi_start_op(const susanin_config *cfg, const char *op, const char *addr,
+                 const char *password, int docker, const char *lang,
+                 char *err, size_t esz);
+
 /* JSON состояния для GET /api/ay/install. 0 — ок. */
 int ayi_status_json(char *buf, size_t cap);
 

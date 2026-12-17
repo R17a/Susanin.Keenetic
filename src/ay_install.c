@@ -75,6 +75,7 @@ static char g_known_opt[AYI_PATH_MAX + 32];
 struct ayi_state {
     char state[16];
     char step[24];
+    char op[12];
     char message[AYI_MSG_MAX];
     char host[192];
     int ssh_port;
@@ -186,6 +187,7 @@ static void state_default(struct ayi_state *st)
 {
     memset(st, 0, sizeof *st);
     snprintf(st->state, sizeof st->state, "%s", "idle");
+    snprintf(st->op, sizeof st->op, "%s", "install");
     st->ssh_port = 22;
 }
 
@@ -200,9 +202,9 @@ static int state_save(struct ayi_state *st)
     f = fopen(tmp, "w");
     if (!f)
         return -1;
-    fprintf(f, "state=%s\nstep=%s\nmessage=%s\nhost=%s\nssh_port=%d\n"
+    fprintf(f, "state=%s\nstep=%s\nop=%s\nmessage=%s\nhost=%s\nssh_port=%d\n"
                "port=%d\ndocker=%d\nkey_set=%d\npid=%ld\nstarted=%ld\nfinished=%ld\n",
-            st->state, st->step, st->message, st->host, st->ssh_port,
+            st->state, st->step, st->op, st->message, st->host, st->ssh_port,
             st->port, st->docker, st->key_set, st->pid,
             (long)st->started, (long)st->finished);
     if (fflush(f) != 0 || fclose(f) != 0) {
@@ -266,6 +268,7 @@ static int state_load(struct ayi_state *st)
     while (fgets(line, sizeof line, f)) {
         kv_str(line, "state", st->state, sizeof st->state);
         kv_str(line, "step", st->step, sizeof st->step);
+        kv_str(line, "op", st->op, sizeof st->op);
         kv_str(line, "message", st->message, sizeof st->message);
         kv_str(line, "host", st->host, sizeof st->host);
         kv_int(line, "ssh_port", &st->ssh_port);
@@ -670,7 +673,8 @@ static int same_resolved(const char *a, const char *b)
 /* --- запрос и запуск ----------------------------------------------------- */
 
 static int load_request(char *host, size_t hsz, int *ssh_port, char *pw, size_t psz,
-                        int *docker, char *lang, size_t lsz, char *err, size_t esz)
+                        int *docker, char *lang, size_t lsz,
+                        char *op, size_t osz, char *err, size_t esz)
 {
     FILE *f = fopen(g_req, "r");
     char line[512];
@@ -682,6 +686,8 @@ static int load_request(char *host, size_t hsz, int *ssh_port, char *pw, size_t 
         pw[0] = '\0';
     if (lsz)
         snprintf(lang, lsz, "%s", "ru");
+    if (osz)
+        snprintf(op, osz, "%s", "install");
     *docker = 0;
     if (!f) {
         snprintf(err, esz, "нет файла запроса установки");
@@ -713,6 +719,14 @@ static int load_request(char *host, size_t hsz, int *ssh_port, char *pw, size_t 
                 snprintf(lang, lsz, "%s", "zh");
             else
                 snprintf(lang, lsz, "%s", "ru");
+        } else if (!strncmp(line, "op=", 3)) {
+            if (strcmp(line + 3, "install") && strcmp(line + 3, "update") &&
+                strcmp(line + 3, "remove")) {
+                fclose(f);
+                snprintf(err, esz, "неизвестная операция: %.20s", line + 3);
+                return -1;
+            }
+            snprintf(op, osz, "%s", line + 3);
         }
     }
     fclose(f);
@@ -934,6 +948,97 @@ static int host_arch_ok(const char *arch)
     return !strcmp(arch, "x86_64") || !strcmp(arch, "amd64");
 }
 
+/* Удаление службы AY с сервера и очистка настроек AY на роутере. */
+static int do_remove(struct ayi_state *st, const char *password, const char *lang,
+                     int logfd)
+{
+    char host[192], cmdbuf[1024], out[2048];
+    int rc;
+
+    (void)lang;
+    snprintf(host, sizeof host, "%s", st->host);
+
+    set_step(st, "precheck", "");
+    ayl("=== удаление AY с %s:%d ===", host, st->ssh_port);
+    if (!have_prog("ssh"))
+        return fail(st, "на роутере нет ssh (opkg install openssh-client)");
+
+    set_step(st, "ssh", "");
+    ayl("SSH: проверка входа root@%s:%d", host, st->ssh_port);
+    prepare_auth(password, g_ask);
+    rc = ssh_capture(host, st->ssh_port, "id -u", AYI_TIMEOUT_SSH, logfd, out, sizeof out);
+    if (rc != 0) {
+        cleanup_secrets();
+        return fail(st, "не удалось войти по SSH: проверьте адрес, порт и пароль root");
+    }
+    {
+        char *p = out;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            p++;
+        if (strncmp(p, "0", 1) != 0)
+            return fail(st, "вход выполнен не под root — удаление невозможно");
+    }
+
+    set_step(st, "remove", "");
+    ayl("останавливаю и удаляю службу, ключ и конфиг");
+    snprintf(cmdbuf, sizeof cmdbuf,
+             "systemctl stop susanin-tunnel-server 2>/dev/null || true; "
+             "systemctl disable susanin-tunnel-server 2>/dev/null || true; "
+             "pkill -f '/usr/local/sbin/susanin-tunnel-server' 2>/dev/null || true; "
+             "rm -f /etc/systemd/system/susanin-tunnel-server.service; "
+             "systemctl daemon-reload 2>/dev/null || true; "
+             "rm -f /usr/local/sbin/susanin-tunnel-server /usr/local/sbin/susanin-tunnel-serve; "
+             "rm -f /etc/susanin/tunnel-server.conf /etc/susanin/tunnel.key; "
+             "if command -v docker >/dev/null 2>&1; then "
+             "docker rm -f susanin-tunnel-server 2>/dev/null || true; "
+             "docker images -q susanin-ay 2>/dev/null | xargs -r docker rmi -f 2>/dev/null || true; "
+             "fi; true");
+    rc = ssh_run(host, st->ssh_port, cmdbuf, AYI_TIMEOUT_INSTALL, logfd, -1);
+    if (rc != 0)
+        return fail(st, "не удалось удалить службу на сервере — подробности в журнале");
+
+    snprintf(cmdbuf, sizeof cmdbuf,
+             "echo AYI_ACTIVE=$(systemctl is-active susanin-tunnel-server 2>/dev/null || true); "
+             "echo AYI_BIN=$(if [ -f /usr/local/sbin/susanin-tunnel-server ]; then echo yes; "
+             "else echo no; fi); "
+             "echo AYI_CONF=$(if [ -f /etc/susanin/tunnel-server.conf ] || "
+             "[ -f /etc/susanin/tunnel.key ]; then echo yes; else echo no; fi); "
+             "echo AYI_DOCKER=$(if command -v docker >/dev/null 2>&1 && "
+             "docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx susanin-tunnel-server; "
+             "then echo yes; else echo no; fi)");
+    rc = ssh_capture(host, st->ssh_port, cmdbuf, AYI_TIMEOUT_COLLECT, logfd, out, sizeof out);
+    if (rc != 0)
+        return fail(st, "служба остановлена, но не удалось проверить результат");
+    if (strstr(out, "AYI_BIN=yes") != NULL || strstr(out, "AYI_CONF=yes") != NULL ||
+        strstr(out, "AYI_DOCKER=yes") != NULL || strstr(out, "AYI_ACTIVE=active") != NULL)
+        return fail(st, "на сервере остались файлы или служба — подробности в журнале");
+
+    /* Роутер: выключаем AY, чистим сервер и ключ (ключ больше не действителен). */
+    set_step(st, "apply", "");
+    if (write_desired(0) != 0)
+        return fail(st, "служба удалена, но не удалось записать var/ay.desired");
+    {
+        const char *conf = conf_path();
+        long pid;
+
+        if (config_file_set(conf, "ay_server", "", 1) != 0 ||
+            config_file_set(conf, "ay_key", "", 1) != 0)
+            return fail(st, "служба удалена, но не удалось очистить настройки AY в конфиге");
+        pid = agent_pid();
+        if (pid > 0)
+            (void)kill((pid_t)pid, SIGHUP);
+    }
+    st->key_set = 0;
+    snprintf(st->state, sizeof st->state, "%s", "ok");
+    snprintf(st->step, sizeof st->step, "%s", "done");
+    snprintf(st->message, sizeof st->message, "%s",
+             "служба удалена, настройки AY на роутере очищены");
+    st->finished = time(NULL);
+    (void)state_save(st);
+    ayl("=== служба удалена: %s ===", host);
+    return 0;
+}
+
 /* Собственно задача. st уже в состоянии running. */
 static int do_install(struct ayi_state *st, const char *password, const char *lang,
                       int logfd)
@@ -1128,6 +1233,7 @@ int ayi_run(void)
 {
     struct ayi_state st;
     char host[192] = "", pw[256] = "", lang[8] = "ru", err[AYI_MSG_MAX] = "";
+    char op[12] = "install";
     int ssh_port = 22, docker = 0, logfd, rc;
 
     paths_init();
@@ -1152,7 +1258,7 @@ int ayi_run(void)
     }
 
     if (load_request(host, sizeof host, &ssh_port, pw, sizeof pw, &docker,
-                     lang, sizeof lang, err, sizeof err) != 0) {
+                     lang, sizeof lang, op, sizeof op, err, sizeof err) != 0) {
         st.pid = (long)getpid();
         st.started = time(NULL);
         st.docker = docker;
@@ -1170,13 +1276,17 @@ int ayi_run(void)
     snprintf(st.state, sizeof st.state, "%s", "running");
     snprintf(st.step, sizeof st.step, "%s", "queued");
     snprintf(st.host, sizeof st.host, "%s", host);
+    snprintf(st.op, sizeof st.op, "%s", op);
     st.ssh_port = ssh_port;
     st.docker = docker;
     st.pid = (long)getpid();
     st.started = time(NULL);
     (void)state_save(&st);
 
-    rc = do_install(&st, pw, lang, logfd);
+    if (!strcmp(op, "remove"))
+        rc = do_remove(&st, pw, lang, logfd);
+    else
+        rc = do_install(&st, pw, lang, logfd);
 
     /* Пароль в памяти больше не нужен: затираем и удаляем файлы. */
     memset(pw, 0, sizeof pw);
@@ -1204,9 +1314,16 @@ int ayi_print_status(void)
 int ayi_start(const susanin_config *cfg, const char *addr, const char *password,
               int docker, const char *lang, char *err, size_t esz)
 {
+    return ayi_start_op(cfg, "install", addr, password, docker, lang, err, esz);
+}
+
+int ayi_start_op(const susanin_config *cfg, const char *op, const char *addr,
+                 const char *password, int docker, const char *lang,
+                 char *err, size_t esz)
+{
     char host[192], lg[8];
     char req[1024];
-    int ssh_port = 22, fd;
+    int ssh_port = 22, fd, is_install;
     pid_t pid;
 
     paths_init();
@@ -1214,6 +1331,13 @@ int ayi_start(const susanin_config *cfg, const char *addr, const char *password,
         err[0] = '\0';
     if (!cfg)
         return -1;
+    if (!op || !*op)
+        op = "install";
+    if (strcmp(op, "install") && strcmp(op, "update") && strcmp(op, "remove")) {
+        snprintf(err, esz, "неизвестная операция: %s", op);
+        return -1;
+    }
+    is_install = !strcmp(op, "install");
     if (ayi_parse_target(addr, host, sizeof host, &ssh_port, err, esz) != 0)
         return -1;
     if (!password || !password[0]) {
@@ -1231,8 +1355,8 @@ int ayi_start(const susanin_config *cfg, const char *addr, const char *password,
     snprintf(lg, sizeof lg, "%s",
              lang && (!strcmp(lang, "en") || !strcmp(lang, "zh")) ? lang : "ru");
 
-    if (ayi_same_server(host, cfg->ay_server) ||
-        (cfg->ay_server[0] && same_resolved(host, cfg->ay_server))) {
+    if (is_install && (ayi_same_server(host, cfg->ay_server) ||
+        (cfg->ay_server[0] && same_resolved(host, cfg->ay_server)))) {
         snprintf(err, esz, "такой сервер уже настроен — укажите другой адрес");
         return -1;
     }
@@ -1248,8 +1372,8 @@ int ayi_start(const susanin_config *cfg, const char *addr, const char *password,
     unlink(g_lock);
     unlink(g_coll);
 
-    snprintf(req, sizeof req, "addr=%s:%d\ndocker=%d\nlang=%s\npassword=%s\n",
-             host, ssh_port, docker ? 1 : 0, lg, password);
+    snprintf(req, sizeof req, "op=%s\naddr=%s:%d\ndocker=%d\nlang=%s\npassword=%s\n",
+             op, host, ssh_port, docker ? 1 : 0, lg, password);
     fd = open(g_req, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) {
         snprintf(err, esz, "не удалось создать файл запроса");
@@ -1400,7 +1524,7 @@ static int log_tail(char *out, size_t n)
 int ayi_status_json(char *buf, size_t cap)
 {
     struct ayi_state st;
-    char msg[AYI_MSG_MAX], host[192], step[24], state[24];
+    char msg[AYI_MSG_MAX], host[192], step[24], state[24], op[12];
     char *esc;
     char *log;
     int running;
@@ -1422,6 +1546,7 @@ int ayi_status_json(char *buf, size_t cap)
     }
     snprintf(state, sizeof state, "%s", st.state);
     snprintf(step, sizeof step, "%s", st.step);
+    snprintf(op, sizeof op, "%s", st.op);
     snprintf(host, sizeof host, "%s", st.host);
     snprintf(msg, sizeof msg, "%s", st.message);
 
@@ -1445,11 +1570,12 @@ int ayi_status_json(char *buf, size_t cap)
         }
         json_str(log, logEsc, 12 * 1024);
         n = snprintf(buf, cap,
-                     "{\"ok\":true,\"state\":\"%s\",\"step\":\"%s\",\"message\":\"%s\","
+                     "{\"ok\":true,\"state\":\"%s\",\"step\":\"%s\",\"op\":\"%s\","
+                     "\"message\":\"%s\","
                      "\"host\":\"%s\",\"ssh_port\":%d,\"port\":%d,\"docker\":%d,"
                      "\"key_set\":%d,\"running\":%d,\"pid\":%ld,\"started\":%ld,"
                      "\"finished\":%ld,\"elapsed\":%ld,\"log\":\"%s\"}",
-                     state, step, esc, host, st.ssh_port, st.port, st.docker,
+                     state, step, op, esc, host, st.ssh_port, st.port, st.docker,
                      st.key_set, running, st.pid, (long)st.started, (long)st.finished,
                      st.started ? (long)((st.finished ? st.finished : now) - st.started) : 0,
                      logEsc);

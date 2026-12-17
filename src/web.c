@@ -1440,6 +1440,7 @@ static void handle_action(int fd, const susanin_config *cfg, const char *target,
      * GET /api/ay/install. Пароль не логируется и в argv не попадает. */
     if (!strcmp(target, "/api/ay/install")) {
         char addr[192] = "", pwd[256] = "", lang[8] = "", dock[8] = "";
+        char op[12] = "";
         char err[400];
         int docker;
 
@@ -1451,12 +1452,14 @@ static void handle_action(int fd, const susanin_config *cfg, const char *target,
         form_get(body, "password", pwd, sizeof pwd);
         form_get(body, "docker", dock, sizeof dock);
         form_get(body, "lang", lang, sizeof lang);
+        form_get(body, "op", op, sizeof op);
         docker = !strcmp(dock, "1");
         if (!addr[0]) {
             json_err(fd, "укажите адрес сервера (host:порт)");
             return;
         }
-        if (ayi_start(cfg, addr, pwd, docker, lang, err, sizeof err) != 0) {
+        if (ayi_start_op(cfg, op[0] ? op : "install", addr, pwd, docker, lang,
+                         err, sizeof err) != 0) {
             json_err(fd, err);
             return;
         }

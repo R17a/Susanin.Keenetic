@@ -251,6 +251,8 @@ tr:last-child td { border-bottom: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
 .cfg-group-title .cfg-ay-install { text-transform: none; letter-spacing: 0; font-weight: 600; }
+/* Кнопки AY (Установить/Обновить/Удалить) — одной группой справа. */
+.cfg-ay-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; flex-wrap: wrap; }
 .btn[hidden] { display: none; }
 
 /* --- Susanin.Keenetic.AY: закрытый VPN-транспорт ----------------------

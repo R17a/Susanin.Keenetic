@@ -1464,6 +1464,7 @@
   var ayiPolling = false;
   var ayiT0 = 0;          /* начало нашей задачи: старые статусы игнорируем */
   var ayiFinished = false;
+  var ayiOp = 'install';  /* install | update | remove */
 
   function ayiParts() {
     if (ayiEls) return ayiEls;
@@ -1471,6 +1472,8 @@
     if (!root) return null;
     ayiEls = {
       root: root,
+      title: root.querySelector('.modal-head h3'),
+      hint: root.querySelector('.ay-install-hint'),
       addr: $('ay-install-addr'),
       pass: $('ay-install-pass'),
       docker: $('ay-install-docker'),
@@ -1534,6 +1537,7 @@
       probe: T('cfg.ay.install.step.probe', 'проверка сервера (архитектура, Docker)…'),
       upload: T('cfg.ay.install.step.upload', 'передача набора на сервер…'),
       install: T('cfg.ay.install.step.install', 'установка на сервере…'),
+      remove: T('cfg.ay.install.step.remove', 'удаление на сервере…'),
       collect: T('cfg.ay.install.step.collect', 'чтение ключа и проверка службы…'),
       apply: T('cfg.ay.install.step.apply', 'настройка роутера…'),
       done: T('cfg.ay.install.step.done', 'готово')
@@ -1595,10 +1599,20 @@
     ayiSetFormBusy(true);
     e.go.hidden = true;
     e.cancel.textContent = T('cfg.ay.install.close', 'Закрыть');
-    e.status.textContent = T('cfg.ay.install.ok',
-      'Готово: служба установлена, настройки применены. Туннель подключается.');
+    e.status.textContent = ayiOp === 'remove'
+      ? T('cfg.ay.install.ok.remove',
+          'Готово: служба удалена с сервера, AY на роутере очищен.')
+      : ayiOp === 'update'
+        ? T('cfg.ay.install.ok.update',
+            'Готово: набор обновлён, служба перезапущена, настройки прежние.')
+        : T('cfg.ay.install.ok',
+            'Готово: служба установлена, настройки применены. Туннель подключается.');
     ayiShowLog(st.log || '');
-    toast(T('cfg.ay.install.okToast', 'AY установлен и подключён'), true);
+    toast(ayiOp === 'remove'
+      ? T('cfg.ay.install.okToast.remove', 'AY удалён с сервера')
+      : ayiOp === 'update'
+        ? T('cfg.ay.install.okToast.update', 'AY обновлён')
+        : T('cfg.ay.install.okToast', 'AY установлен и подключён'), true);
     /* Поля AY и статус подключения перечитываем из агента; после перерисовки
      * возвращаемся к разделу AY, чтобы результат был перед глазами. */
     loadConfig().then(function () {
@@ -1614,18 +1628,50 @@
     e.go.textContent = T('cfg.ay.install.retry', 'Повторить');
     e.go.hidden = false;
     e.status.textContent = '';
-    ayiErr((st && st.message) || T('cfg.ay.install.fail', 'установка не удалась'));
+    ayiErr((st && st.message) || (ayiOp === 'remove'
+      ? T('cfg.ay.install.fail.remove', 'удаление не удалось')
+      : T('cfg.ay.install.fail', 'установка не удалась')));
     ayiShowLog(st && st.log ? st.log : '');
   }
 
-  function ayiOpen() {
+  function ayiOpen(mode) {
     var e = ayiParts();
     if (!e) return;
+    ayiOp = (mode === 'update' || mode === 'remove') ? mode : 'install';
     e.root.hidden = false;
     e.pass.value = '';
     e.addr.value = '';
     e.docker.checked = false;
-    e.go.textContent = T('cfg.ay.install.go', 'Установить');
+    /* Обновление и удаление относятся к текущему серверу — подставляем его. */
+    if (ayiOp !== 'install') {
+      e.addr.value = ayiHost(ayInputs().server || String(fileValue('ay_server') || ''));
+    }
+    if (e.title) {
+      e.title.textContent = ayiOp === 'update'
+        ? T('cfg.ay.install.title.update', 'Обновление Susanin.Keenetic.AY на сервере')
+        : ayiOp === 'remove'
+          ? T('cfg.ay.install.title.remove', 'Удаление Susanin.Keenetic.AY с сервера')
+          : T('cfg.ay.install.title', 'Установка Susanin.Keenetic.AY на сервер');
+    }
+    if (e.hint) {
+      e.hint.innerHTML = ayiOp === 'update'
+        ? T('cfg.ay.install.hint.update.html',
+            'Роутер подключится к серверу по SSH и переустановит набор AY: бинарник обновится, служба перезапустится. Ключ и конфиг на сервере сохраняются, настройки роутера не меняются. Пароль нужен только для обновления и не сохраняется.')
+        : ayiOp === 'remove'
+          ? T('cfg.ay.install.hint.remove.html',
+              'Роутер подключится к серверу по SSH, остановит и удалит службу AY, её бинарник, ключ и конфиг. На роутере AY будет отключён, поля «Сервер» и «Ключ» очищены. Пароль нужен только для удаления и в настройках не сохраняется.')
+          : T('cfg.ay.install.hint.html',
+              'Роутер подключится к серверу по SSH, поставит на него службу AY и сам заполнит раздел «Susanin.Keenetic.AY». Пароль нужен только для установки и в настройках не сохраняется. Сервер — Linux x86-64 (Debian/Ubuntu, Fedora/Rocky/Alma/CentOS, Arch); Docker — если уже установлен.');
+    }
+    {
+      var dlab = e.docker.parentNode;
+      if (dlab && dlab.style) dlab.style.display = (ayiOp === 'remove') ? 'none' : '';
+    }
+    e.go.textContent = ayiOp === 'update'
+      ? T('cfg.ay.install.go.update', 'Обновить')
+      : ayiOp === 'remove'
+        ? T('cfg.ay.install.go.remove', 'Удалить')
+        : T('cfg.ay.install.go', 'Установить');
     e.go.hidden = false;
     ayiErr('');
     ayiShowLog('');
@@ -1668,9 +1714,14 @@
       ayiErr(T('cfg.ay.install.needPass', 'Укажите пароль root на сервере'));
       return;
     }
-    if (ayiSameServer(addr, cur) || ayiSameServer(addr, saved)) {
+    if (ayiOp === 'install' &&
+        (ayiSameServer(addr, cur) || ayiSameServer(addr, saved))) {
       ayiErr(T('cfg.ay.install.same',
         'Такой сервер уже настроен в разделе AY — укажите другой адрес.'));
+      return;
+    }
+    if (ayiOp === 'remove' && !window.confirm(T('cfg.ay.install.confirmRemove',
+        'Удалить службу AY с сервера? Ключ и конфиг на сервере будут удалены, настройки AY на роутере очищены.'))) {
       return;
     }
     ayiT0 = Math.floor(Date.now() / 1000);
@@ -1678,6 +1729,7 @@
     ayiSetFormBusy(true);
     e.status.textContent = T('cfg.ay.install.step.queued', 'подготовка…');
     var b = new URLSearchParams();
+    b.append('op', ayiOp);
     b.append('addr', addr);
     b.append('password', pass);
     b.append('docker', e.docker.checked ? '1' : '0');
@@ -1718,7 +1770,7 @@
     });
   })();
 
-  function ayInstallOpen() { ayiOpen(); }
+  function ayInstallOpen(op) { ayiOpen(op); }
 
   /* Закладка со своим готовым блоком (view): блок живёт в index.html, при
    * смене закладки возвращается в скрытый контейнер, чтобы не потерять обработчики. */
@@ -1813,14 +1865,39 @@
       /* Рядом с заголовком «Susanin.Keenetic.AY» — кнопка установки службы
        * на удалённый сервер (по SSH, по желанию — в Docker). */
       if (g.ay) {
+        /* Все три кнопки — одной группой у правого края заголовка. */
+        var ayActs = document.createElement('span');
+        ayActs.className = 'cfg-ay-actions';
         var inst = document.createElement('button');
         inst.type = 'button';
         inst.className = 'btn btn-sm btn-outline cfg-ay-install';
         inst.textContent = T('cfg.ay.install', 'Установить');
         inst.title = T('cfg.ay.install.tip',
           'Установить службу AY на удалённый сервер по SSH');
-        inst.onclick = ayInstallOpen;
-        gt.appendChild(inst);
+        inst.onclick = function () { ayInstallOpen('install'); };
+        ayActs.appendChild(inst);
+        /* Сервер уже настроен — рядом доступны обновление набора и удаление
+         * службы с сервера (тот же диалог, другой режим). */
+        if (String(fileValue('ay_server') || '').trim()) {
+          var upd = document.createElement('button');
+          upd.type = 'button';
+          upd.className = 'btn btn-sm btn-outline cfg-ay-install';
+          upd.textContent = T('cfg.ay.install.update', 'Обновить');
+          upd.title = T('cfg.ay.install.update.tip',
+            'Переустановить набор сервера AY на текущем сервере');
+          upd.onclick = function () { ayInstallOpen('update'); };
+          ayActs.appendChild(upd);
+
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'btn btn-sm btn-outline cfg-ay-install';
+          del.textContent = T('cfg.ay.install.remove', 'Удалить');
+          del.title = T('cfg.ay.install.remove.tip',
+            'Остановить и удалить службу AY на сервере, очистить настройки AY на роутере');
+          del.onclick = function () { ayInstallOpen('remove'); };
+          ayActs.appendChild(del);
+        }
+        gt.appendChild(ayActs);
       }
       group.appendChild(gt);
     }
@@ -2015,9 +2092,58 @@
   }
   document.addEventListener('susanin:lang', relabel);
 
+  /* --- Предупреждение после обновления: серверную часть AY надо обновить ----
+   * В 0.5.10 в пакеты AY добавлена случайная добивка; в сторону клиента она
+   * появляется только после переустановки набора на сервере. Окно показываем
+   * один раз на версию агента (запоминаем в localStorage), если выбран
+   * egress_type=ay. */
+  function aySrvWarnClose() {
+    var m = $('ay-srvwarn');
+    if (!m) return;
+    var ver = m.getAttribute('data-ver') || '';
+    if (ver) {
+      try { localStorage.setItem('susanin_ay_srvwarn', ver); } catch (e) {}
+    }
+    m.hidden = true;
+  }
+
+  function aySrvWarnShow(ver) {
+    var m = $('ay-srvwarn');
+    if (!m) return;
+    m.setAttribute('data-ver', ver || '');
+    m.hidden = false;
+  }
+
+  function aySrvWarnMaybe() {
+    if (!confValues || confValues.egress_type !== 'ay') return;
+    if (!$('ay-srvwarn')) return;
+    fetch('/api/status', { cache: 'no-store', headers: authHeaders() })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var ver = (d && d.version) || '';
+        try {
+          if (ver && localStorage.getItem('susanin_ay_srvwarn') === ver) return;
+        } catch (e) {}
+        aySrvWarnShow(ver);
+      })
+      .catch(function () { aySrvWarnShow(''); });
+  }
+
+  (function aySrvWarnBind() {
+    var m = $('ay-srvwarn');
+    if (!m) return;
+    var ok = $('ay-srvwarn-ok');
+    var x = $('ay-srvwarn-close');
+    if (ok) ok.onclick = aySrvWarnClose;
+    if (x) x.onclick = aySrvWarnClose;
+    m.addEventListener('click', function (ev) {
+      if (ev.target === m) aySrvWarnClose();
+    });
+  })();
+
   function bootConfig() {
     if (window.location.hash === '#status') selectTab('status');
-    loadConfig();
+    loadConfig().then(aySrvWarnMaybe);
   }
   if (window.I18N && window.I18N.ready) window.I18N.ready(bootConfig);
   else bootConfig();

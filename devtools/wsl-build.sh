@@ -63,6 +63,7 @@ mkdir -p "$DEST"
 AY_CLIENT="${AY_SRC:-$(dirname "$SRC")/Susanin.Keenetic.AY/client}"
 if [ -f "$AY_CLIENT/ay_transport.c" ]; then
     cp "$AY_CLIENT/ay_transport.c" "$DEST/src/ay_transport_private.c"
+    cp "$AY_CLIENT/tunnel_rtcp.h" "$DEST/src/tunnel_rtcp.h"
     echo "AY: закрытый транспорт подключён ($AY_CLIENT/ay_transport.c)"
 else
     echo "AY: закрытый транспорт не найден ($AY_CLIENT/ay_transport.c) — сборка без AY" >&2

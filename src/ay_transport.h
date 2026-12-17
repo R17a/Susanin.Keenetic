@@ -24,6 +24,7 @@
 #define AY_MSG_PING        2
 #define AY_MSG_PONG        3
 #define AY_MSG_HELLO_ACK   5
+#define AY_MSG_RTCP        6
 
 /* Коды возврата. */
 #define AY_OK              0
@@ -75,9 +76,22 @@ int ay_transport_open(ay_ctx *c, const unsigned char *dgram, size_t dlen,
 int ay_transport_seal_ip(ay_ctx *c, const unsigned char *ip, size_t ip_len,
                          unsigned char *out, size_t cap, size_t *out_len);
 
+/* v2: номер текущего кадра (33 мс) и сколько мс до его конца; 0 — не v2. */
+int ay_transport_v2_frame(ay_ctx *c, uint32_t *frame, int *ms_left);
+
+/* v2: запечатать IPv4-пакет с явным кадром и M-битом («последний в кадре»).
+ * Вне v2 работает как ay_transport_seal_ip. */
+int ay_transport_seal_ip_frame(ay_ctx *c, const unsigned char *ip, size_t ip_len,
+                               unsigned char *out, size_t cap, size_t *out_len,
+                               uint32_t frame, int marker);
+
 /* Зашифровать keepalive (в ответ сервер пришлёт AY_MSG_PONG). */
 int ay_transport_seal_ping(ay_ctx *c, unsigned char *out, size_t cap,
                            size_t *out_len);
+
+/* v2: периодический RTCP (SR+SDES) — только если сервер его поддерживает.
+ * AY_OK — датаграмма готова к отправке; AY_ERR_STATE — ещё не пора. */
+int ay_transport_rtcp(ay_ctx *c, unsigned char *out, size_t cap, size_t *out_len);
 
 /* 1 — подтверждение сессии получено и ключ работает. */
 int ay_transport_connected(const ay_ctx *c);

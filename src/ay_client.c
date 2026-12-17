@@ -54,6 +54,7 @@
 #define AY_HELLO_SLOW   3000   /* мс между HELLO после 10 неудач           */
 #define AY_SILENCE_MS   15000  /* столько тишины от сервера = перезаход    */
 #define AY_APPLY_RETRY  15     /* сек между повторными попытками подъёма   */
+#define AY_RESOCK_ATTEMPTS 20  /* HELLO без ответа до пересоздания сокета   */
 
 typedef struct {
     pthread_mutex_t mu;
@@ -70,6 +71,7 @@ typedef struct {
     int             configured;     /* заданы server+key                    */
     int             desired;        /* 1 = оператор нажал «Подключиться»     */
     time_t          since;          /* смена состояния (wall clock)         */
+    unsigned int    reconnects;     /* успешных сессий с запуска (счётчик)   */
     long long       last_rx;        /* монотонные отметки для таймеров      */
     long long       last_ping;
     long long       last_hello;
@@ -268,10 +270,11 @@ int ay_client_status_json(const susanin_config *cfg, char *buf, size_t cap)
     snprintf(buf, cap,
              "{\"state\":\"%s\",\"transport\":%d,\"configured\":%d,\"desired\":%d,"
              "\"server\":\"%s\",\"iface\":\"%s\",\"mtu\":%d,\"since\":%ld,"
+             "\"reconnects\":%u,"
              "\"tx_dgrams\":%llu,\"rx_dgrams\":%llu,\"tx_bytes\":%llu,\"rx_bytes\":%llu,"
              "\"error\":\"%s\"}",
              g.state[0] ? g.state : "disabled", transport, configured, desired,
-             eserver, eiface, g.mtu, (long)g.since,
+             eserver, eiface, g.mtu, (long)g.since, g.reconnects,
              (unsigned long long)g.tx_dgrams, (unsigned long long)g.rx_dgrams,
              (unsigned long long)g.tx_bytes, (unsigned long long)g.rx_bytes,
              eerr);
@@ -528,19 +531,54 @@ typedef struct {
 /* TX-поток: читает tun и отправляет запечатанные пакеты в UDP. RX и таймеры
  * остаются в ay_worker; crypto-контекст общий, поэтому все вызовы
  * ay_transport_* идут под crypto_mu. */
+static void tx_send_frame(ay_tx_ctx *t, const unsigned char *pkt, size_t len,
+                          uint32_t frame, int marker)
+{
+    unsigned char dg[AY_MAX_DGRAM];
+    size_t n = 0;
+    int rc;
+
+    pthread_mutex_lock(t->crypto_mu);
+    rc = ay_transport_seal_ip_frame(t->ctx, pkt, len, dg, sizeof dg, &n, frame, marker);
+    pthread_mutex_unlock(t->crypto_mu);
+    if (rc == AY_OK)
+        (void)send(t->ufd, dg, n, 0);
+}
+
 static void *ay_tx_thread(void *arg)
 {
     ay_tx_ctx *t = arg;
     unsigned char buf[1600], dg[AY_MAX_DGRAM];
+    /* v2: один отложенный пакет — чтобы поставить M-бит на последнем в кадре
+     * (33 мс). Вне v2 отправка идёт сразу, как раньше. */
+    unsigned char pend[1600];
+    size_t pend_len = 0;
+    uint32_t pend_frame = 0;
+    int pend_on = 0;
 
     while (!g.stop) {
         struct pollfd p;
-        int pr;
+        int pr, timeout = 200;
+
+        if (pend_on) {
+            int v2, ms_left = 0;
+            uint32_t cur = 0;
+
+            pthread_mutex_lock(t->crypto_mu);
+            v2 = ay_transport_v2_frame(t->ctx, &cur, &ms_left);
+            pthread_mutex_unlock(t->crypto_mu);
+            if (!v2 || cur != pend_frame) {
+                tx_send_frame(t, pend, pend_len, pend_frame, 1);
+                pend_on = 0;
+            } else if (ms_left + 1 < timeout) {
+                timeout = ms_left + 1;
+            }
+        }
 
         p.fd = t->tfd;
         p.events = POLLIN;
         p.revents = 0;
-        pr = poll(&p, 1, 200);
+        pr = poll(&p, 1, timeout);
         if (pr < 0) {
             if (errno == EINTR)
                 continue;
@@ -556,7 +594,8 @@ static void *ay_tx_thread(void *arg)
             for (k = 0; k < 32; k++) {
                 ssize_t r = read(t->tfd, buf, sizeof buf);
                 size_t n = 0;
-                int connected, rc;
+                int connected, rc, v2, ms_left = 0;
+                uint32_t cur = 0;
 
                 if (r <= 0) {
                     if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK &&
@@ -570,6 +609,18 @@ static void *ay_tx_thread(void *arg)
                 if (!connected)
                     continue;
                 pthread_mutex_lock(t->crypto_mu);
+                v2 = ay_transport_v2_frame(t->ctx, &cur, &ms_left);
+                pthread_mutex_unlock(t->crypto_mu);
+                if (v2) {
+                    if (pend_on)
+                        tx_send_frame(t, pend, pend_len, pend_frame, cur != pend_frame);
+                    memcpy(pend, buf, (size_t)r);
+                    pend_len = (size_t)r;
+                    pend_frame = cur;
+                    pend_on = 1;
+                    continue;
+                }
+                pthread_mutex_lock(t->crypto_mu);
                 rc = ay_transport_seal_ip(t->ctx, buf, (size_t)r, dg,
                                           sizeof dg, &n);
                 pthread_mutex_unlock(t->crypto_mu);
@@ -581,6 +632,35 @@ static void *ay_tx_thread(void *arg)
         update_counters(t->ctx, t->crypto_mu);
     }
     return NULL;
+}
+
+/* Открыть UDP-сокет к серверу: метка обхода туннеля, большой буфер приёма,
+ * connect. Возвращает fd или -1. */
+static int ay_open_socket(void)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+
+    if (fd < 0)
+        return -1;
+    if (g.c_mark != 0) {
+        unsigned int mark = (unsigned int)g.c_mark;
+
+        if (setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark) != 0)
+            slogf(SL_WARN, "ay: SO_MARK не применён: %s", strerror(errno));
+    }
+    {
+        int rc = 5 << 20;
+
+#ifdef SO_RCVBUFFORCE
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &rc, sizeof rc) != 0)
+#endif
+            (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rc, sizeof rc);
+    }
+    if (connect(fd, (struct sockaddr *)&g.peer, sizeof g.peer) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
 }
 
 static void *ay_worker(void *arg)
@@ -606,27 +686,9 @@ static void *ay_worker(void *arg)
     }
     ctx_ok = 1;
 
-    ufd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    ufd = ay_open_socket();
     if (ufd < 0) {
-        set_state("offline", "не удалось открыть UDP-сокет");
-        goto out;
-    }
-    if (g.c_mark != 0) {
-        unsigned int mark = (unsigned int)g.c_mark;
-
-        if (setsockopt(ufd, SOL_SOCKET, SO_MARK, &mark, sizeof mark) != 0)
-            slogf(SL_WARN, "ay: SO_MARK не применён: %s", strerror(errno));
-    }
-    {
-        int rc = 5 << 20;
-
-#ifdef SO_RCVBUFFORCE
-        if (setsockopt(ufd, SOL_SOCKET, SO_RCVBUFFORCE, &rc, sizeof rc) != 0)
-#endif
-            (void)setsockopt(ufd, SOL_SOCKET, SO_RCVBUF, &rc, sizeof rc);
-    }
-    if (connect(ufd, (struct sockaddr *)&g.peer, sizeof g.peer) != 0) {
-        set_state("offline", "UDP-соединение с сервером не установлено");
+        set_state("offline", "не удалось открыть UDP-сокет или соединиться с сервером");
         goto out;
     }
 
@@ -657,15 +719,19 @@ static void *ay_worker(void *arg)
         now = mono_ms();
 
         if (!connected) {
+            /* Разброс интервала: ровный «метроном» (1 с ×10, потом 3 с) —
+             * сам по себе заметный машинный признак. */
             long long iv = attempts < 10 ? AY_HELLO_RETRY : AY_HELLO_SLOW;
+
+            iv += attempts < 10 ? (now % 500) : (now % 1500);
 
             if (attempts == 0 || now - last_hello >= iv) {
                 size_t n = 0;
                 int rc;
 
                 pthread_mutex_lock(&crypto_mu);
-                if (attempts > 0)
-                    (void)ay_transport_restart(&ctx);
+                /* SSRC не меняем на каждой попытке: в RTP он один на поток.
+                 * Новый SSRC — только на новом заходе (после тишины). */
                 rc = ay_transport_hello(&ctx, dg, sizeof dg, &n);
                 pthread_mutex_unlock(&crypto_mu);
                 if (rc == AY_OK)
@@ -679,12 +745,34 @@ static void *ay_worker(void *arg)
                      * причина почти всегда в адресе/порте/ключе. Состояние не
                      * меняем (клиент продолжает попытки), но текст показываем. */
                     set_state("connecting", "сервер не отвечает: адрес, порт и ключ");
+                if (attempts >= AY_RESOCK_ATTEMPTS) {
+                    /* Ответа нет и на новом заходе: поток мог быть отрезан
+                     * по адресу+порту. Пересоздаём UDP-сокет — как при
+                     * отключении/подключении в панели. */
+                    int nfd = ay_open_socket();
+
+                    if (nfd >= 0) {
+                        int old = ufd;
+
+                        tx.ufd = nfd;
+                        ufd = nfd;
+                        close(old);
+                        slogf(SL_INFO, "ay: сокет пересоздан (HELLO без ответа %d раз)",
+                              attempts);
+                        attempts = 0;
+                        last_hello = 0;
+                        set_state("connecting", "");
+                    }
+                }
             }
         } else {
             long long ka = (long long)g.c_keepalive * 1000;
 
             if (ka <= 0)
                 ka = 5000;
+            /* 60–140 % базового периода (по умолчанию 3–7 с): ровные 5 с —
+             * тоже машинный признак. */
+            ka = ka * (60 + (now % 81)) / 100;
             if (now - last_ping >= ka) {
                 size_t n = 0;
                 int rc;
@@ -695,6 +783,16 @@ static void *ay_worker(void *arg)
                 if (rc == AY_OK)
                     (void)send(ufd, dg, n, 0);
                 last_ping = now;
+            }
+            {
+                size_t rn = 0;
+                int rrc;
+
+                pthread_mutex_lock(&crypto_mu);
+                rrc = ay_transport_rtcp(&ctx, dg, sizeof dg, &rn);
+                pthread_mutex_unlock(&crypto_mu);
+                if (rrc == AY_OK)
+                    (void)send(ufd, dg, rn, 0);
             }
             if (now - last_rx > AY_SILENCE_MS) {
                 slogf(SL_WARN, "ay: сервер молчит %d с — новый заход",
@@ -797,9 +895,12 @@ static void *ay_worker(void *arg)
                                     pthread_mutex_unlock(&g.mu);
                                 }
                             }
-                            set_state("connected", "");
-                            slogf(SL_INFO, "ay: сессия установлена (id %08x, сервер %s)",
-                                  sid, g.server);
+            set_state("connected", "");
+            pthread_mutex_lock(&g.mu);
+            g.reconnects++;
+            pthread_mutex_unlock(&g.mu);
+            slogf(SL_INFO, "ay: сессия установлена (id %08x, сервер %s)",
+                  sid, g.server);
                         }
                     } else if (msg == AY_MSG_IP) {
                         if (plen > 0 && write(tfd, plain + off, plen) < 0) {

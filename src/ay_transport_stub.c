@@ -71,7 +71,39 @@ int ay_transport_seal_ip(ay_ctx *c, const unsigned char *ip, size_t ip_len,
     return AY_ERR_UNAVAILABLE;
 }
 
+int ay_transport_v2_frame(ay_ctx *c, uint32_t *frame, int *ms_left)
+{
+    (void)c;
+    (void)frame;
+    (void)ms_left;
+    return 0;
+}
+
+int ay_transport_seal_ip_frame(ay_ctx *c, const unsigned char *ip, size_t ip_len,
+                               unsigned char *out, size_t cap, size_t *out_len,
+                               uint32_t frame, int marker)
+{
+    (void)c;
+    (void)ip;
+    (void)ip_len;
+    (void)out;
+    (void)cap;
+    (void)out_len;
+    (void)frame;
+    (void)marker;
+    return AY_ERR_UNAVAILABLE;
+}
+
 int ay_transport_seal_ping(ay_ctx *c, unsigned char *out, size_t cap, size_t *out_len)
+{
+    (void)c;
+    (void)out;
+    (void)cap;
+    (void)out_len;
+    return AY_ERR_UNAVAILABLE;
+}
+
+int ay_transport_rtcp(ay_ctx *c, unsigned char *out, size_t cap, size_t *out_len)
 {
     (void)c;
     (void)out;

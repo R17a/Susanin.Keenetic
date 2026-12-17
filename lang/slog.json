@@ -968,5 +968,285 @@
   "ru": "web: listening on %s:%d",
   "en": "web: listening on %s:%d",
   "zh": "web: listening on %s:%d"
+ },
+ {
+  "ru": "ay: чтение tun: %s",
+  "en": "ay: tun read: %s",
+  "zh": "ay: 读取 tun：%s"
+ },
+ {
+  "ru": "ay: SO_MARK не применён: %s",
+  "en": "ay: SO_MARK not applied: %s",
+  "zh": "ay: SO_MARK 未应用：%s"
+ },
+ {
+  "ru": "ay: клиент запущен (сервер %s:%d, tun %s)",
+  "en": "ay: client started (server %s:%d, tun %s)",
+  "zh": "ay: 客户端已启动（服务器 %s:%d，tun %s）"
+ },
+ {
+  "ru": "ay: сокет пересоздан (HELLO без ответа %d раз)",
+  "en": "ay: socket recreated (no HELLO reply %d times)",
+  "zh": "ay: 套接字已重建（%d 次 HELLO 无应答）"
+ },
+ {
+  "ru": "ay: сервер молчит %d с — новый заход",
+  "en": "ay: server silent for %d s — new attempt",
+  "zh": "ay: 服务器静默 %d 秒 — 重新连接"
+ },
+ {
+  "ru": "ay: подтверждение сессии не принято — перезаход",
+  "en": "ay: session confirmation rejected — reconnecting",
+  "zh": "ay: 会话确认未被接受 — 重新连接"
+ },
+ {
+  "ru": "ay: MTU туннеля понижен до %u по ACK",
+  "en": "ay: tunnel MTU lowered to %u by ACK",
+  "zh": "ay: 根据 ACK 将隧道 MTU 降至 %u"
+ },
+ {
+  "ru": "ay: сессия установлена (id %08x, сервер %s)",
+  "en": "ay: session established (id %08x, server %s)",
+  "zh": "ay: 会话已建立（id %08x，服务器 %s）"
+ },
+ {
+  "ru": "ay: запись в tun: %s",
+  "en": "ay: tun write: %s",
+  "zh": "ay: 写入 tun：%s"
+ },
+ {
+  "ru": "ay: поток клиента завершился — перезапуск",
+  "en": "ay: client thread exited — restarting",
+  "zh": "ay: 客户端线程已退出 — 正在重新启动"
+ },
+ {
+  "ru": "ay: настройки изменились — перезапуск клиента",
+  "en": "ay: settings changed — restarting client",
+  "zh": "ay: 设置已变更 — 正在重新启动客户端"
+ },
+ {
+  "ru": "ay: tun %s поднят, ждём подтверждения сессии",
+  "en": "ay: tun %s up, awaiting session confirmation",
+  "zh": "ay: tun %s 已启动，等待会话确认"
+ },
+ {
+  "ru": "ay: остановка клиента",
+  "en": "ay: stopping client",
+  "zh": "ay: 正在停止客户端"
+ },
+ {
+  "ru": "команда '%s' не уложилась в %d мс — прервана",
+  "en": "command '%s' did not finish in %d ms — aborted",
+  "zh": "命令 '%s' 未在 %d 毫秒内完成 — 已中止"
+ },
+ {
+  "ru": "ipset занят: pid=%s state=%s cmd=%s",
+  "en": "ipset busy: pid=%s state=%s cmd=%s",
+  "zh": "ipset 正忙：pid=%s state=%s cmd=%s"
+ },
+ {
+  "ru": "ipset restore не уложился в %d мс (пачка %zu байт, процесс в состоянии %s)",
+  "en": "ipset restore did not finish in %d ms (chunk %zu bytes, process state %s)",
+  "zh": "ipset restore 未在 %d 毫秒内完成（数据块 %zu 字节，进程状态 %s）"
+ },
+ {
+  "ru": "мало свободной памяти (%ld КБ) — пачка ipset отложена до освобождения",
+  "en": "low free memory (%ld KB) — ipset chunk postponed until memory is freed",
+  "zh": "可用内存不足（%ld KB）— ipset 数据块推迟至内存释放后"
+ },
+ {
+  "ru": "провижн датаплейна не уложился в %d мс — прерван: '%s'",
+  "en": "data plane provisioning did not finish in %d ms — aborted: '%s'",
+  "zh": "数据面配置未在 %d 毫秒内完成 — 已中止：'%s'"
+ },
+ {
+  "ru": "CDN: в файле больше %d сетей — лишние пропущены",
+  "en": "CDN: file has more than %d networks — extra ones skipped",
+  "zh": "CDN：文件中的网络数超过 %d — 多余项已跳过"
+ },
+ {
+  "ru": "dns_lan: %s",
+  "en": "dns_lan: %s",
+  "zh": "dns_lan: %s"
+ },
+ {
+  "ru": "dns_lan: блок-список перечитан (%d имён, %d адресов): %s",
+  "en": "dns_lan: block list reloaded (%d names, %d addresses): %s",
+  "zh": "dns_lan: 阻止列表已重新加载（%d 个名称，%d 个地址）：%s"
+ },
+ {
+  "ru": "dns_lan: не-DNS пакет от %s:%u (len=%d, %02x %02x %02x %02x) — отброшен",
+  "en": "dns_lan: non-DNS packet from %s:%u (len=%d, %02x %02x %02x %02x) — dropped",
+  "zh": "dns_lan: 来自 %s:%u 的非 DNS 数据包（len=%d，%02x %02x %02x %02x）— 已丢弃"
+ },
+ {
+  "ru": "dns_lan: обмен с SOCKS прерван: шаг %d, причина %d, rcode %d, ancount %d (тип %u, qlen %d, upstream %d из %d, первый шаг %d, повтор=%d, активных=%d)",
+  "en": "dns_lan: SOCKS exchange aborted: step %d, reason %d, rcode %d, ancount %d (type %u, qlen %d, upstream %d of %d, first step %d, retry=%d, active=%d)",
+  "zh": "dns_lan: SOCKS 交互中断：步骤 %d，原因 %d，rcode %d，ancount %d（类型 %u，qlen %d，upstream %d / %d，首次步骤 %d，重试=%d，活跃=%d）"
+ },
+ {
+  "ru": "dns_lan: туннеля нет (egress_type=%s, интерфейсы '%s') — DNS клиентов пойдёт напрямую, как и раньше",
+  "en": "dns_lan: no tunnel (egress_type=%s, interfaces '%s') — client DNS will go direct, as before",
+  "zh": "dns_lan: 无隧道（egress_type=%s，接口 '%s'）— 客户端 DNS 将和以前一样走直连"
+ },
+ {
+  "ru": "dns_lan: сокет не создан (%s)",
+  "en": "dns_lan: socket not created (%s)",
+  "zh": "dns_lan: 套接字未创建（%s）"
+ },
+ {
+  "ru": "dns_lan: порт %d не занят (%s)",
+  "en": "dns_lan: failed to bind port %d (%s)",
+  "zh": "dns_lan: 无法绑定端口 %d（%s）"
+ },
+ {
+  "ru": "dns_lan: O_NONBLOCK на порту %d не встал (%s)",
+  "en": "dns_lan: O_NONBLOCK on port %d failed (%s)",
+  "zh": "dns_lan: 端口 %d 设置 O_NONBLOCK 失败（%s）"
+ },
+ {
+  "ru": "dns_lan: форвардер в своём потоке (тик %d мс)",
+  "en": "dns_lan: forwarder in its own thread (tick %d ms)",
+  "zh": "dns_lan: 转发器运行在独立线程（周期 %d ms）"
+ },
+ {
+  "ru": "dns_lan: поток не создан — работаю по тику движка",
+  "en": "dns_lan: thread not created — working on engine ticks",
+  "zh": "dns_lan: 线程未创建 — 改用引擎周期驱动"
+ },
+ {
+  "ru": "dns_lan: pipe пробуждения не создан — работаю по тику движка",
+  "en": "dns_lan: wakeup pipe not created — working on engine ticks",
+  "zh": "dns_lan: 唤醒 pipe 未创建 — 改用引擎周期驱动"
+ },
+ {
+  "ru": "dns_lan: слушаю DNS клиентов на порту %d, путь: %s%s",
+  "en": "dns_lan: listening for client DNS on port %d, path: %s%s",
+  "zh": "dns_lan: 在端口 %d 监听客户端 DNS，路径：%s%s"
+ },
+ {
+  "ru": "dns_lan: выключен reload-ом",
+  "en": "dns_lan: disabled by reload",
+  "zh": "dns_lan: 已由 reload 关闭"
+ },
+ {
+  "ru": "dns_lan: AY-резолвер 10.23.0.1 — DNS клиентов через туннель",
+  "en": "dns_lan: AY resolver 10.23.0.1 — client DNS via tunnel",
+  "zh": "dns_lan: AY 解析器 10.23.0.1 — 客户端 DNS 经隧道"
+ },
+ {
+  "ru": "dns_lan: AY-интерфейс %s появился — DNS через него",
+  "en": "dns_lan: AY interface %s appeared — DNS via it",
+  "zh": "dns_lan: AY 接口 %s 已出现 — DNS 经该接口"
+ },
+ {
+  "ru": "dns_lan: AY-интерфейс %s не открылся: %s",
+  "en": "dns_lan: AY interface %s did not open: %s",
+  "zh": "dns_lan: AY 接口 %s 未能打开：%s"
+ },
+ {
+  "ru": "vpn_always: снят прямой преф с %d запиненных адресов",
+  "en": "vpn_always: direct preference removed from %d pinned addresses",
+  "zh": "vpn_always: 已取消 %d 个已固定地址的直连偏好"
+ },
+ {
+  "ru": "VPIN: %s — идёт передача, снятие пина отложено (%d/3)",
+  "en": "VPIN: %s — transfer in progress, unpin postponed (%d/3)",
+  "zh": "VPIN: %s — 传输进行中，取消固定已推迟（%d/3）"
+ },
+ {
+  "ru": "датаплейн: пропало «%s» — сброшено %d помеченных потоков (активные передачи не трогаем)",
+  "en": "data plane: \"%s\" missing — %d marked flows reset (active transfers untouched)",
+  "zh": "数据面：\"%s\" 缺失 — 已重置 %d 个标记流（不触碰活跃传输）"
+ },
+ {
+  "ru": "VPIN: %s — пин vpn_always, вердикт пробы отброшен",
+  "en": "VPIN: %s — pinned by vpn_always, probe verdict discarded",
+  "zh": "VPIN: %s — 由 vpn_always 固定，探针结论已忽略"
+ },
+ {
+  "ru": "VPIN: %s — возврат был меньше 20 мин назад, оставляю в VPN",
+  "en": "VPIN: %s — return was less than 20 min ago, keeping in VPN",
+  "zh": "VPIN: %s — 返回直连不足 20 分钟，保留在 VPN"
+ },
+ {
+  "ru": "VPIN: %s — прямой путь снова жив, снимаю VPN-пин%s",
+  "en": "VPIN: %s — direct path alive again, removing VPN pin%s",
+  "zh": "VPIN: %s — 直连路径恢复可用，取消 VPN 固定%s"
+ },
+ {
+  "ru": "VPIN: %s — пин vpn_always, аудит не нужен",
+  "en": "VPIN: %s — pinned by vpn_always, no audit needed",
+  "zh": "VPIN: %s — 由 vpn_always 固定，无需审计"
+ },
+ {
+  "ru": "ay: сессия не подтверждена — правила не поднимаю (трафик идёт напрямую до ответа сервера)",
+  "en": "ay: session not confirmed — not installing rules (traffic goes direct until server responds)",
+  "zh": "ay: 会话未确认 — 不安装规则（在服务器响应前流量走直连）"
+ },
+ {
+  "ru": "ay: сессии нет — правила не ставлю, трафик идёт напрямую",
+  "en": "ay: no session — not installing rules, traffic goes direct",
+  "zh": "ay: 无会话 — 不安装规则，流量走直连"
+ },
+ {
+  "ru": "dns_lan: поток не тикает >10 с — перезапускаю форвардер",
+  "en": "dns_lan: thread not ticking for >10 s — restarting forwarder",
+  "zh": "dns_lan: 线程超过 10 秒未运行 — 正在重新启动转发器"
+ },
+ {
+  "ru": "dns_lan: подмена %s — адрес %s из туннеля запинен",
+  "en": "dns_lan: spoof %s — address %s from tunnel pinned",
+  "zh": "dns_lan: 替换 %s — 来自隧道的地址 %s 已固定"
+ },
+ {
+  "ru": "dns_lan: подмена %s — адрес %s запинить не удалось",
+  "en": "dns_lan: spoof %s — failed to pin address %s",
+  "zh": "dns_lan: 替换 %s — 无法固定地址 %s"
+ },
+ {
+  "ru": "ay: сессии нет — правила не ставлю (трафик напрямую до появления сессии)",
+  "en": "ay: no session — not installing rules (traffic direct until session appears)",
+  "zh": "ay: 无会话 — 不安装规则（在会话出现前流量走直连）"
+ },
+ {
+  "ru": "tproxy: %lu помеченных потоков идут напрямую (REDIRECT не сработал) — сброшено %d",
+  "en": "tproxy: %lu marked flows go direct (REDIRECT did not work) — %d reset",
+  "zh": "tproxy: %lu 个已标记流走直连（REDIRECT 未生效）— 已重置 %d 个"
+ },
+ {
+  "ru": "мало свободной памяти (%ld КБ) — провижн отложен, жду освобождения",
+  "en": "low free memory (%ld KB) — provisioning postponed, waiting for memory",
+  "zh": "可用内存不足（%ld KB）— 数据面配置已推迟，等待内存释放"
+ },
+ {
+  "ru": "data plane missing (fast check: %s), re-provisioning",
+  "en": "data plane missing (fast check: %s), re-provisioning",
+  "zh": "数据面缺失（fast check：%s），正在重新配置"
+ },
+ {
+  "ru": "ay: клиент остановлен — снимаю правила, трафик DIRECT",
+  "en": "ay: client stopped — removing rules, traffic DIRECT",
+  "zh": "ay: 客户端已停止 — 撤销规则，流量 DIRECT"
+ },
+ {
+  "ru": "data plane missing (NDM rebuild: %s), re-provisioning",
+  "en": "data plane missing (NDM rebuild: %s), re-provisioning",
+  "zh": "数据面缺失（NDM rebuild：%s），正在重新配置"
+ },
+ {
+  "ru": "release: загрузка не уложилась в 30 с — отменена",
+  "en": "release: download did not finish in 30 s — cancelled",
+  "zh": "release: 下载未在 30 秒内完成 — 已取消"
+ },
+ {
+  "ru": "udp-relay: работник не завершился за 2 с — SIGKILL",
+  "en": "udp-relay: worker did not exit within 2 s — SIGKILL",
+  "zh": "udp-relay: 工作进程未在 2 秒内退出 — SIGKILL"
+ },
+ {
+  "ru": "web: не удалось заменить %s (%s)",
+  "en": "web: failed to replace %s (%s)",
+  "zh": "web: 无法替换 %s（%s）"
  }
 ]
