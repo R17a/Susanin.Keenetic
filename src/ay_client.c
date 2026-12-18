@@ -842,6 +842,11 @@ static void *ay_worker(void *arg)
                 got = (int)recvmmsg(ufd, mm, 16, MSG_DONTWAIT, NULL);
                 if (got <= 0)
                     break;
+                /* Время приёма — заново на каждую пачку. Иначе при длительном
+                 * разборе очереди (got==16 несколько раз подряд) last_rx
+                 * остаётся временем до poll, и через 15 с срабатывает ложная
+                 * «тишина сервера» прямо под нагрузкой. */
+                now = mono_ms();
                 for (i = 0; i < got; i++) {
                     size_t r = mm[i].msg_len;
                     int msg = 0;
