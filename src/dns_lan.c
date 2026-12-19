@@ -54,6 +54,9 @@
  * и все клиенты на это время получали ответы локально/напрямую. 2500 мс
  * остаются ниже клиентского таймаута (5 с) и переживают всплеск. */
 #define DL_T_TUNNEL_MS  2500
+/* Один потерянный UDP-ответ не должен съедать весь 4-секундный бюджет:
+ * дублируем запрос в туннель уже через 600 мс, а не ждём полный таймаут. */
+#define DL_T_TUN_RETRY_MS 600
 /* Сколько подряд неудач через туннель открывают размыкатель. 3 срабатывало
  * на случайном всплеске; 5 — уже похоже на реальный отказ. */
 #define DL_TUN_STREAK_MAX 5
@@ -125,7 +128,7 @@ typedef struct {
     unsigned qtype;         /* тип запроса клиента — для журнала */
     int wait;               /* сколько байт ждём на текущей стадии */
     int up_try;             /* какой upstream пробуем (0..g_up_n-1) */
-    int tun_try;            /* сколько раз запрос уходил в туннель (AY) */
+    int tun_try;            /* 1 = ранний повтор в туннеле уже отправлен */
     int esc;                /* эскалация в туннель уже посчитана */
     int esc_sub;            /* эскалация из-за подмены (127.x/0.0.0.0), а не таймаута */
     unsigned char tbuf[1600];
@@ -138,10 +141,14 @@ static int g_tun_fd = -1;   /* сокет на интерфейсе туннел
 static char g_tun_name[32];
 static struct sockaddr_in g_up[DNS_LAN_MAX_UP];
 static int g_up_n;
+/* Настроенные upstream'ы для настоящего fallback в обход AY-туннеля. */
+static struct sockaddr_in g_fb_up[DNS_LAN_MAX_UP];
+static int g_fb_n;
 static dl_entry g_cache[DNS_LAN_CACHE];
 static dl_pend g_pend[DNS_LAN_PEND];
 static unsigned long g_q_total, g_q_cache, g_q_local, g_q_tunnel, g_q_direct;
 static unsigned long g_q_fail, g_q_escalate;
+static unsigned long g_q_retry;                 /* ранние дубли в туннель */
 /* Отказы по стадиям: нужны, чтобы отличить «медленный туннель» от «не ответил
  * локальный резолвер» и от исчерпания жёсткого бюджета. Без разделения причина
  * роста fail не видна (счётчик общий). */
@@ -218,6 +225,7 @@ static void dl_stats_reset(void)
     g_q_fail = g_q_escalate = g_q_junk = 0;
     g_q_blocked = 0;
     g_q_subst = 0;
+    g_q_retry = 0;
     g_f_tun = g_f_dir = g_f_hard = g_f_queue = 0;
 }
 
@@ -1388,9 +1396,18 @@ static void dl_pend_send_tunnel(dl_pend *p)
 
 static void dl_pend_send_direct(dl_pend *p)
 {
+    int i, n = g_fb_n > 0 ? g_fb_n : 1;
+
     p->at_ms = dl_now_ms();
     p->state = 2;
-    (void)dl_send(g_fd, p->q, (size_t)p->qlen, &g_up[0]);
+    /* В AY-режиме g_up[0] — это 10.23.0.1, то есть тот же туннель.
+     * Для настоящего обхода шлём в настроенные upstream'ы через WAN
+     * (сразу во все: ответ примет любой, кто успел за 800 мс). */
+    for (i = 0; i < n; i++) {
+        const struct sockaddr_in *to = g_fb_n > 0 ? &g_fb_up[i] : &g_up[0];
+
+        (void)dl_send(g_fd, p->q, (size_t)p->qlen, to);
+    }
 }
 
 /* Ответ пришёл: отдать клиенту, закэшировать, освободить. */
@@ -1537,6 +1554,7 @@ static void dl_drain_clients(void)
                     dl_warn("прямой ответ подменён (127/0.0.0.0) — SERVFAIL клиенту (%s)", nm);
                     dl_pend_fail(p, 2);
                 } else {
+                    g_q_direct++;
                     dl_pend_done(p, q, n);
                 }
             }
@@ -1728,16 +1746,15 @@ static void dl_expire(void)
              * ожидания (см. audit п.7). */
             if (g_tcp_active < DL_MAX_TCP)
                 dl_pend_send_tunnel(p);
-        } else if (p->state == 1 && age > dl_tun_timeout_ms()) {
-            /* Один повтор в туннель до фолбэка: потеря одной датаграммы (а на
-             * мобильном/междугороднем канале это штатные 1–3 %) не должна
-             * отправлять запрос «напрямую», где в РФ для части домён ни ответа,
-             * ни адреса. Бюджет укладывается в жёсткий: ожидание + повтор +
-             * прямой путь меньше 4 с. */
-            if (g_mode == DL_VIA_IFACE && p->tun_try < 1) {
-                p->tun_try++;
-                dl_pend_send_tunnel(p);
-            } else {
+        } else if (p->state == 1) {
+            long long left = p->born_ms ? (long long)DL_T_HARD_MS -
+                                          (now - p->born_ms) : DL_T_HARD_MS;
+            int tun_to = dl_tun_timeout_ms();
+
+            /* Короткий дубль вместо одного позднего повтора: при потере
+             * датаграммы запрос не ждёт зря 2,5–3,5 с и не упирается в
+             * жёсткий бюджет. Остаток бюджета оставляем на прямой fallback. */
+            if (age > tun_to || left <= (long long)DL_T_DIRECT_MS + 100) {
                 dl_tunnel_failed();
                 g_f_tun++;
                 if (g_cfg->dns_lan_fallback)
@@ -1746,6 +1763,10 @@ static void dl_expire(void)
                     g_q_fail++;
                     dl_pend_fail(p, 2);
                 }
+            } else if (!p->tun_try && age >= DL_T_TUN_RETRY_MS) {
+                p->tun_try = 1;
+                g_q_retry++;
+                (void)dl_send(g_tun_fd, p->q, (size_t)p->qlen, &g_up[0]);
             }
         } else if (p->state == 2 && age > DL_T_DIRECT_MS) {
             char nm[96];
@@ -1793,6 +1814,10 @@ static void dl_parse_upstreams(const susanin_config *cfg)
         g_up[0].sin_port = g_up[1].sin_port = htons(53);
         g_up_n = 2;
     }
+    /* Запомним настроенные upstream'ы до подмены на AY-резолвер: это
+     * настоящий запасной путь через WAN, а не тот же 10.23.0.1. */
+    memcpy(g_fb_up, g_up, sizeof g_fb_up);
+    g_fb_n = g_up_n;
     /* AY: единственный upstream — резолвер на стороне сервера (tun10,
      * 10.23.0.1). Он ходит в 1.1.1.1/9.9.9.9 уже из VPS, поэтому ответы
      * не подменяются провайдером. */
@@ -2274,14 +2299,14 @@ int dns_lan_stats(char *out, size_t n)
     snprintf(out, n, "listen=%d via=%s upstreams=%d queries=%lu cached=%lu "
              "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu "
              "f_tun=%lu f_dir=%lu f_hard=%lu f_queue=%lu "
-             "subst=%lu junk=%lu blocked=%lu pend=%d",
+             "retry=%lu subst=%lu junk=%lu blocked=%lu pend=%d",
              g_fd >= 0 ? DNS_LAN_PORT : 0,
              g_mode == DL_VIA_SOCKS ? "socks-tcp" :
              g_mode == DL_VIA_IFACE ? g_tun_name : "direct",
              g_up_n, g_q_total, g_q_cache, g_q_local, g_q_escalate,
              g_q_tunnel, g_q_direct, g_q_fail,
              g_f_tun, g_f_dir, g_f_hard, g_f_queue,
-             g_q_subst, g_q_junk,
+             g_q_retry, g_q_subst, g_q_junk,
              g_q_blocked, dns_lan_pending());
     return (int)g_q_total;
 }
