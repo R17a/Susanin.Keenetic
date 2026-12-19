@@ -118,8 +118,13 @@ jobs:
             f && /^## v/ { exit }
             f { print }
           ' CHANGELOG.md > /tmp/changes.md
-          if [ ! -s /tmp/changes.md ]; then
-            echo "_Список изменений см. в CHANGELOG.md._" > /tmp/changes.md
+          if [ ! -s /tmp/changes.md ] || ! grep -q '[^[:space:]]' /tmp/changes.md; then
+            echo "::error::CHANGELOG.md: нет непустой секции ## v${V} (тег указывает на коммит без неё?)" >&2
+            exit 1
+          fi
+          if ! grep -qF "#define SUSANIN_VERSION \"${V}\"" src/version.h; then
+            echo "::error::src/version.h не совпадает с тегом v${V}" >&2
+            exit 1
           fi
           # {{TAG}} — имя тега с v (v0.4.0), {{VER}} — версия без v (0.4.0):
           # именно так называются .ipk-файлы.
