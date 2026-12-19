@@ -57,6 +57,9 @@
 /* Один потерянный UDP-ответ не должен съедать весь 4-секундный бюджет:
  * дублируем запрос в туннель уже через 600 мс, а не ждём полный таймаут. */
 #define DL_T_TUN_RETRY_MS 600
+/* AY: после потери UDP-ответа и раннего дубля переходим на DNS-over-TCP
+ * через тот же туннель — TCP сам переотправляет потерянные сегменты. */
+#define DL_T_AY_TCP_MS 1200
 /* Сколько подряд неудач через туннель открывают размыкатель. 3 срабатывало
  * на случайном всплеске; 5 — уже похоже на реальный отказ. */
 #define DL_TUN_STREAK_MAX 5
@@ -107,7 +110,8 @@ typedef struct {
     int state;              /* 0 = локальный, 1 = туннель (UDP), 2 = прямо,
                                3 = туннель (DNS-over-TCP через SOCKS),
                                4 = ждёт свободного слота SOCKS (туннель уже
-                                   выбран: это НЕ «ждём локальный ответ») */
+                                   выбран: это НЕ «ждём локальный ответ»),
+                               5 = туннель (DNS-over-TCP напрямую в AY) */
     long long at_ms;        /* начало текущей стадии (для её таймаута) */
     long long born_ms;      /* приход от клиента: жёсткий бюджет DL_T_HARD_MS */
     /* SOCKS-TCP: своё неблокирующее соединение на каждый запрос */
@@ -149,6 +153,11 @@ static dl_pend g_pend[DNS_LAN_PEND];
 static unsigned long g_q_total, g_q_cache, g_q_local, g_q_tunnel, g_q_direct;
 static unsigned long g_q_fail, g_q_escalate;
 static unsigned long g_q_retry;                 /* ранние дубли в туннель */
+static unsigned long g_q_tcp;                   /* ответы DNS-over-TCP через AY */
+static unsigned long g_q_retry_ok;              /* успех после раннего дубля */
+static unsigned long g_f_tcp;                   /* обмен DNS-over-TCP через AY не удался */
+static unsigned long g_f_bad_rcode;             /* туннель вернул SERVFAIL/REFUSED */
+static unsigned long g_f_bad_subst;             /* туннель вернул подменённый адрес */
 /* Отказы по стадиям: нужны, чтобы отличить «медленный туннель» от «не ответил
  * локальный резолвер» и от исчерпания жёсткого бюджета. Без разделения причина
  * роста fail не видна (счётчик общий). */
@@ -226,6 +235,11 @@ static void dl_stats_reset(void)
     g_q_blocked = 0;
     g_q_subst = 0;
     g_q_retry = 0;
+    g_q_tcp = 0;
+    g_q_retry_ok = 0;
+    g_f_tcp = 0;
+    g_f_bad_rcode = 0;
+    g_f_bad_subst = 0;
     g_f_tun = g_f_dir = g_f_hard = g_f_queue = 0;
 }
 
@@ -891,10 +905,20 @@ static void dl_tunnel_failed(void)
     }
     g_tun_streak++;
     if (g_tun_streak >= DL_TUN_STREAK_MAX && !dl_tunnel_down()) {
-        g_tun_until = now + 120;
-        g_tun_streak = 0;
-        dl_warn("туннель не отвечает на DNS — 2 мин без эскалации, "
-                "отвечаю локально/прямо");
+        if (g_cfg && !strcmp(g_cfg->egress_type, "ay")) {
+            /* В AY «прямой» DNS — это публичные резолверы через WAN, а они
+             * у провайдера не отвечают. Не выключаем туннель на 2 минуты:
+             * продолжаем пробовать UDP, затем TCP через тот же туннель. */
+            g_tun_streak = 0;
+            g_tun_first = now;
+            dl_warn("DNS: серия из %d неудач в AY-туннеле — продолжаю UDP/TCP",
+                    DL_TUN_STREAK_MAX);
+        } else {
+            g_tun_until = now + 120;
+            g_tun_streak = 0;
+            dl_warn("туннель не отвечает на DNS — 2 мин без эскалации, "
+                    "отвечаю локально/прямо");
+        }
     }
 }
 
@@ -1201,6 +1225,154 @@ static int dl_tcp_step(dl_pend *p)
 
 fail:
     dl_tcp_give_up(p);
+    return 0;
+}
+
+/* --- DNS-over-TCP через AY-туннель --------------------------------------- */
+/*
+ * AY — это L3-туннель: обычный TCP-сокет к 10.23.0.1:53 уходит в ay0 и
+ * проходит через серверный dnsmasq. TCP сам переотправляет потерянные
+ * сегменты, поэтому даёт второй шанс, когда UDP-ответ потерялся или
+ * задержался на пике трафика. Диалог неблокирующий, по одному сокету на
+ * запрос; SOCKS-обмен (state 3) остаётся отдельным и не затрагивается.
+ */
+static int dl_ay_tcp_start(dl_pend *p)
+{
+    int fd, fl;
+
+    if (g_mode != DL_VIA_IFACE || !g_cfg ||
+        strcmp(g_cfg->egress_type, "ay") != 0 ||
+        g_up_n <= 0 || p->tfd >= 0 || g_tcp_active >= DL_MAX_TCP)
+        return -1;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    dl_cloexec(fd);
+    fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (connect(fd, (struct sockaddr *)&g_up[0], sizeof g_up[0]) != 0 &&
+        errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    g_tcp_active++;
+    p->tfd = fd;
+    p->state = 5;
+    p->stage = 0;
+    p->tlen = p->tsent = p->wait = 0;
+    p->sending = 0;
+    p->next_stage = p->next_wait = 0;
+    p->why = DL_WHY_NONE;
+    p->rerr = p->rcode = 0;
+    p->at_ms = dl_now_ms();
+    return 0;
+}
+
+static void dl_ay_tcp_fail(dl_pend *p)
+{
+    int dead_stage = p->stage;
+    int why = p->why;
+    int rcode = p->rcode;
+    char nm[96];
+
+    dl_tcp_reset(p);
+    g_f_tcp++;
+    dl_tunnel_failed();
+    dl_name_fmt(nm, sizeof(nm), p->name);
+    dl_warn("DNS через AY TCP не прошёл (%s, шаг %d, причина %d, rcode %d)",
+            nm, dead_stage, why, rcode);
+    if (g_cfg->dns_lan_fallback)
+        dl_pend_send_direct(p);
+    else {
+        g_q_fail++;
+        dl_pend_fail(p, 2);
+    }
+}
+
+/* Возврат такой же, как у dl_tcp_step: 1 — шаг завершён, 0 — ждём. */
+static int dl_ay_tcp_step(dl_pend *p)
+{
+    if (p->sending) {
+        int rc = dl_tcp_flush(p);
+
+        if (rc == 0)
+            return 0;
+        if (rc < 0) {
+            p->why = DL_WHY_IO;
+            p->rerr = errno;
+            goto fail;
+        }
+        p->sending = 0;
+        p->tlen = p->tsent = 0;
+        p->stage = p->next_stage;
+        p->wait = p->next_wait;
+        return 1;
+    }
+    switch (p->stage) {
+    case 0:                             /* connect к 10.23.0.1:53 */
+        switch (dl_tcp_connected(p->tfd)) {
+        case 0:
+            return 0;
+        case -1:
+            p->why = DL_WHY_CONNECT;
+            goto fail;
+        }
+        if (p->qlen < 12 || p->qlen > 1500) {
+            p->why = DL_WHY_QLEN;
+            p->rerr = p->qlen;
+            goto fail;
+        }
+        p->tbuf[0] = (unsigned char)(p->qlen >> 8);
+        p->tbuf[1] = (unsigned char)(p->qlen & 0xff);
+        memcpy(p->tbuf + 2, p->q, (size_t)p->qlen);
+        dl_tcp_arm(p, 2 + p->qlen, 1, 2);
+        return 1;
+
+    case 1:                             /* длина + DNS-ответ */
+        switch (dl_tcp_read(p)) {
+        case 0:
+            return 0;
+        case -1:
+            goto fail;
+        }
+        if (p->wait == 2) {
+            int n = (p->tbuf[0] << 8) | p->tbuf[1];
+
+            if (n < 12 || n > 1500) {
+                p->why = DL_WHY_LEN;
+                p->rerr = n;
+                goto fail;
+            }
+            p->wait = 2 + n;
+            switch (dl_tcp_read(p)) {
+            case 0:
+                return 0;
+            case -1:
+                goto fail;
+            }
+        }
+        if (!dl_tunnel_answer_ok(p->tbuf + 2, p->wait - 2)) {
+            p->why = DL_WHY_ANSWER;
+            p->rcode = p->tbuf[5] & 0x0f;
+            p->rerr = (p->tbuf[8] << 8) | p->tbuf[9];
+            goto fail;
+        }
+        g_q_tcp++;
+        if (p->tun_try)
+            g_q_retry_ok++;
+        g_q_tunnel++;
+        dl_tunnel_ok();
+        dl_pins_from_answer(p, p->tbuf + 2, p->wait - 2);
+        dl_pend_done(p, p->tbuf + 2, p->wait - 2);
+        return 0;
+    }
+    return 0;
+
+fail:
+    dl_ay_tcp_fail(p);
     return 0;
 }
 
@@ -1668,15 +1840,29 @@ static void dl_drain_tunnel(void)
         if (n < 12)
             return;
         p = dl_pend_find(r, n, NULL);
-        if (!p || p->state != 1)
+        /* Ранний дубль мог не дойти; пока идёт TCP-попытка (state 5),
+         * запоздалый UDP-ответ всё ещё годится и должен быть принят. */
+        if (!p || (p->state != 1 && p->state != 5))
             continue;
         if (!dl_tunnel_answer_ok(r, n)) {
+            int rc = r[3] & 0x0f;
+
+            if (rc != 0 && rc != 3)
+                g_f_bad_rcode++;
+            else
+                g_f_bad_subst++;
             dl_tunnel_failed();
             g_q_fail++;
             dl_pend_fail(p, 2);
             continue;
         }
-        g_q_tunnel++;
+        {
+            int retried = p->tun_try != 0;
+
+            g_q_tunnel++;
+            if (retried)
+                g_q_retry_ok++;
+        }
         dl_tunnel_ok();
         dl_pins_from_answer(p, r, n);
         dl_pend_done(p, r, n);
@@ -1693,10 +1879,11 @@ static void dl_tcp_tick(void)
         dl_pend *p = &g_pend[i];
         int guard = 0;
 
-        if (!p->used || p->state != 3 || p->tfd < 0)
+        if (!p->used || (p->state != 3 && p->state != 5) || p->tfd < 0)
             continue;
-        while (guard++ < 8 && p->state == 3 && p->tfd >= 0 &&
-               dl_tcp_step(p))
+        while (guard++ < 8 && (p->state == 3 || p->state == 5) &&
+               p->tfd >= 0 &&
+               (p->state == 3 ? dl_tcp_step(p) : dl_ay_tcp_step(p)))
             ;
     }
 }
@@ -1721,6 +1908,8 @@ static void dl_expire(void)
             char nm[96];
             g_q_fail++;
             g_f_hard++;
+            if (p->state == 5)
+                g_f_tcp++;
             dl_name_fmt(nm, sizeof(nm), p->name);
             dl_warn("запрос дольше %d мс — SERVFAIL клиенту (%s)",
                     DL_T_HARD_MS, nm);
@@ -1750,6 +1939,25 @@ static void dl_expire(void)
             long long left = p->born_ms ? (long long)DL_T_HARD_MS -
                                           (now - p->born_ms) : DL_T_HARD_MS;
             int tun_to = dl_tun_timeout_ms();
+
+            /* AY: UDP-ответа всё нет — переходим на TCP через тот же
+             * туннель. Раньше здесь уходили в «прямой» DNS, но у
+             * провайдера публичные резолверы не отвечают. */
+            if (g_cfg && !strcmp(g_cfg->egress_type, "ay") &&
+                g_mode == DL_VIA_IFACE && age >= DL_T_AY_TCP_MS &&
+                g_tcp_active < DL_MAX_TCP) {
+                if (dl_ay_tcp_start(p) == 0)
+                    continue;
+                dl_tunnel_failed();
+                g_f_tun++;
+                if (g_cfg->dns_lan_fallback)
+                    dl_pend_send_direct(p);
+                else {
+                    g_q_fail++;
+                    dl_pend_fail(p, 2);
+                }
+                continue;
+            }
 
             /* Короткий дубль вместо одного позднего повтора: при потере
              * датаграммы запрос не ждёт зря 2,5–3,5 с и не упирается в
@@ -2299,14 +2507,17 @@ int dns_lan_stats(char *out, size_t n)
     snprintf(out, n, "listen=%d via=%s upstreams=%d queries=%lu cached=%lu "
              "local=%lu escalate=%lu tunnel=%lu direct=%lu fail=%lu "
              "f_tun=%lu f_dir=%lu f_hard=%lu f_queue=%lu "
-             "retry=%lu subst=%lu junk=%lu blocked=%lu pend=%d",
+             "retry=%lu retry_ok=%lu tcp=%lu f_tcp=%lu "
+             "bad_rcode=%lu bad_subst=%lu subst=%lu junk=%lu blocked=%lu pend=%d",
              g_fd >= 0 ? DNS_LAN_PORT : 0,
              g_mode == DL_VIA_SOCKS ? "socks-tcp" :
              g_mode == DL_VIA_IFACE ? g_tun_name : "direct",
              g_up_n, g_q_total, g_q_cache, g_q_local, g_q_escalate,
              g_q_tunnel, g_q_direct, g_q_fail,
              g_f_tun, g_f_dir, g_f_hard, g_f_queue,
-             g_q_retry, g_q_subst, g_q_junk,
+             g_q_retry, g_q_retry_ok, g_q_tcp, g_f_tcp,
+             g_f_bad_rcode, g_f_bad_subst,
+             g_q_subst, g_q_junk,
              g_q_blocked, dns_lan_pending());
     return (int)g_q_total;
 }
