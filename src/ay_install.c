@@ -720,13 +720,27 @@ static int load_request(char *host, size_t hsz, int *ssh_port, char *pw, size_t 
             else
                 snprintf(lang, lsz, "%s", "ru");
         } else if (!strncmp(line, "op=", 3)) {
-            if (strcmp(line + 3, "install") && strcmp(line + 3, "update") &&
-                strcmp(line + 3, "remove")) {
+            const char *opv;
+            size_t olen;
+
+            if (!strcmp(line + 3, "install"))
+                opv = "install";
+            else if (!strcmp(line + 3, "update"))
+                opv = "update";
+            else if (!strcmp(line + 3, "remove"))
+                opv = "remove";
+            else {
                 fclose(f);
                 snprintf(err, esz, "неизвестная операция: %.20s", line + 3);
                 return -1;
             }
-            snprintf(op, osz, "%s", line + 3);
+            olen = strlen(opv);
+            if (olen >= osz) {
+                fclose(f);
+                snprintf(err, esz, "слишком длинная операция");
+                return -1;
+            }
+            memcpy(op, opv, olen + 1);
         }
     }
     fclose(f);
