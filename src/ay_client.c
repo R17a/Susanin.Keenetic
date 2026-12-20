@@ -70,6 +70,7 @@ typedef struct {
     int             mtu;
     int             configured;     /* заданы server+key                    */
     int             desired;        /* 1 = оператор нажал «Подключиться»     */
+    int             v2;            /* сервер подтвердил протокол v2 (HELLO_ACK) */
     time_t          since;          /* смена состояния (wall clock)         */
     unsigned int    reconnects;     /* успешных сессий с запуска (счётчик)   */
     long long       last_rx;        /* монотонные отметки для таймеров      */
@@ -268,12 +269,12 @@ int ay_client_status_json(const susanin_config *cfg, char *buf, size_t cap)
     json_escape(eerr, sizeof eerr, g.error);
 
     snprintf(buf, cap,
-             "{\"state\":\"%s\",\"transport\":%d,\"configured\":%d,\"desired\":%d,"
+             "{\"state\":\"%s\",\"transport\":%d,\"v2\":%d,\"configured\":%d,\"desired\":%d,"
              "\"server\":\"%s\",\"iface\":\"%s\",\"mtu\":%d,\"since\":%ld,"
              "\"reconnects\":%u,"
              "\"tx_dgrams\":%llu,\"rx_dgrams\":%llu,\"tx_bytes\":%llu,\"rx_bytes\":%llu,"
              "\"error\":\"%s\"}",
-             g.state[0] ? g.state : "disabled", transport, configured, desired,
+             g.state[0] ? g.state : "disabled", transport, g.v2, configured, desired,
              eserver, eiface, g.mtu, (long)g.since, g.reconnects,
              (unsigned long long)g.tx_dgrams, (unsigned long long)g.rx_dgrams,
              (unsigned long long)g.tx_bytes, (unsigned long long)g.rx_bytes,
@@ -886,10 +887,12 @@ static void *ay_worker(void *arg)
                         {
                             uint16_t mtu;
                             uint32_t sid;
+                            int sv2;
 
                             pthread_mutex_lock(&crypto_mu);
                             mtu = ay_transport_mtu(&ctx);
                             sid = ay_transport_session_id(&ctx);
+                            sv2 = ay_transport_v2_frame(&ctx, NULL, NULL);
                             pthread_mutex_unlock(&crypto_mu);
                             if (mtu > 0 && mtu < (uint16_t)g.mtu) {
                                 if (tun_set_mtu(tfd, (int)mtu) == 0) {
@@ -902,6 +905,7 @@ static void *ay_worker(void *arg)
                             }
             set_state("connected", "");
             pthread_mutex_lock(&g.mu);
+            g.v2 = sv2;
             g.reconnects++;
             pthread_mutex_unlock(&g.mu);
             slogf(SL_INFO, "ay: сессия установлена (id %08x, сервер %s)",

@@ -35,7 +35,7 @@
 # внешний registry не нужен):
 #   sudo sh install-vps.sh --docker
 # Контейнер работает в сети хоста (--network host) с NET_ADMIN и /dev/net/tun:
-# TUN-интерфейс создаётся в сети хоста, NAT/MSS и dnsmasq настраиваются на нём же.
+# TUN-интерфейс создаётся в сети хоста, NAT/MSS и dnsproxy настраиваются на нём же.
 #
 # Переопределить туннель: TUN_IP=10.23.0.1/24 TUN_IF=tun10 sudo -E sh install-vps.sh
 # AY_KEY_QUIET=1 — не печатать ключ в итоговой сводке (панель сама его сохраняет).
@@ -79,15 +79,15 @@ detect_pm() {
     [ -n "${PM:-}" ] || return 1
     case "$PM" in
         apt-get)
-            PKGS="iptables iproute2 procps dnsmasq" ;;
+            PKGS="iptables iproute2 procps curl tar" ;;
         dnf|yum)
-            PKGS="iptables iproute procps-ng dnsmasq" ;;
+            PKGS="iptables iproute procps-ng curl tar" ;;
         pacman)
-            PKGS="iptables iproute2 procps-ng dnsmasq" ;;
+            PKGS="iptables iproute2 procps-ng curl tar" ;;
         zypper)
-            PKGS="iptables iproute2 procps dnsmasq" ;;
+            PKGS="iptables iproute2 procps curl tar" ;;
         apk)
-            PKGS="iptables iproute2 procps-ng dnsmasq" ;;
+            PKGS="iptables iproute2 procps-ng curl tar" ;;
     esac
     return 0
 }
@@ -185,6 +185,8 @@ KEY=/etc/susanin/tunnel.key
 CONF=/etc/susanin/tunnel-server.conf
 UNIT=/etc/systemd/system/susanin-tunnel-server.service
 CONTAINER=susanin-tunnel-server
+DP_VER=v0.87.1
+DP_SHA256=30d65af72d0fb8c127e39b23b7dcb77900169ae59eef22703c16395c9f461fe8
 TUN_IP=${TUN_IP:-10.23.0.1/24}
 TUN_IF=${TUN_IF:-tun10}
 PORT=${PORT:-}
@@ -201,9 +203,10 @@ if [ "$CHECK" = 1 ]; then
     echo "init:     $SVC"
     echo "docker:   $(command -v docker >/dev/null 2>&1 && { docker --version 2>/dev/null || echo да; } || echo нет)"
     echo "tun:      $([ -e /dev/net/tun ] && echo да || echo нет)"
-    for t in iptables ip sysctl dnsmasq ss; do
+    for t in iptables ip sysctl ss curl; do
         printf '%-9s %s\n' "$t:" "$(command -v "$t" >/dev/null 2>&1 && echo да || echo нет)"
     done
+    echo "dnsproxy: $([ -x /opt/dnsproxy/dnsproxy ] && /opt/dnsproxy/dnsproxy --version 2>/dev/null | head -n1 || echo нет)"
     echo "binary:   $([ -f "$BIN" ] && echo "есть ($BIN)" || echo "НЕТ ($BIN)")"
     exit 0
 fi
@@ -243,16 +246,18 @@ if [ -x /usr/local/sbin/susanin-tunnel-server ]; then
 fi
 
 # --- зависимости (static-бинарник не требует библиотек) ---------------------
-# Нужны iptables/ip/sysctl для NAT и dnsmasq для DNS туннеля. Ставим одним
-# пакетным менеджером — каким, зависит от дистрибутива.
+# Нужны iptables/ip/sysctl для NAT, tar и curl/wget — чтобы скачать dnsproxy
+# (DNS-резолвер туннеля). Ставим одним пакетным менеджером — каким, зависит
+# от дистрибутива.
 need_deps=0
-for t in iptables ip sysctl dnsmasq; do
+for t in iptables ip sysctl tar; do
     command -v "$t" >/dev/null 2>&1 || need_deps=1
 done
+command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || need_deps=1
 if [ "$need_deps" = 1 ]; then
-    [ -n "$PM" ] || die "нет пакетного менеджера (apt/dnf/yum/pacman/zypper/apk) — поставьте iptables, iproute2, procps и dnsmasq вручную" \
-        "no package manager found (apt/dnf/yum/pacman/zypper/apk) — install iptables, iproute2, procps and dnsmasq manually" \
-        "未找到包管理器（apt/dnf/yum/pacman/zypper/apk）——请手动安装 iptables、iproute2、procps 和 dnsmasq"
+    [ -n "$PM" ] || die "нет пакетного менеджера (apt/dnf/yum/pacman/zypper/apk) — поставьте iptables, iproute2, procps, tar и curl вручную" \
+        "no package manager found (apt/dnf/yum/pacman/zypper/apk) — install iptables, iproute2, procps, tar and curl manually" \
+        "未找到包管理器（apt/dnf/yum/pacman/zypper/apk）——请手动安装 iptables、iproute2、procps、tar 和 curl"
     say "ставлю зависимости ($PM): $PKGS" \
         "installing dependencies ($PM): $PKGS" \
         "正在安装依赖（$PM）：$PKGS"
@@ -260,11 +265,15 @@ if [ "$need_deps" = 1 ]; then
         "failed to install dependencies ($PM): $PKGS" \
         "无法安装依赖（$PM）：$PKGS"
 fi
-for t in iptables ip sysctl dnsmasq; do
+for t in iptables ip sysctl tar; do
     command -v "$t" >/dev/null 2>&1 || die "не найден $t даже после установки зависимостей" \
         "$t is still missing after installing dependencies" \
         "安装依赖后仍找不到 $t"
 done
+command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || die \
+    "нет curl/wget — нечем скачать dnsproxy" \
+    "no curl/wget — cannot download dnsproxy" \
+    "没有 curl/wget——无法下载 dnsproxy"
 
 [ -f "$BIN" ] || die "нет бинарника $BIN — распакуйте комплект полностью
 (если архитектура VDI не $ARCH, соберите под неё: TNL_TARGET=<arch> ...)" \
@@ -432,89 +441,108 @@ else
     USR1_CMD="kill -USR1 <PID>"
 fi
 
-# --- DNS-резолвер для AY: клиент ходит на 10.23.0.1:53 через tun10 ----------
+# --- DNS-резолвер для AY: dnsproxy на 10.23.0.1:53 через tun10 --------------
 TUN_ADDR=$(printf '%s' "${TUN_IP%%/*}" | tr -d ' \t\r')
-say "dnsmasq: $TUN_ADDR:53 на $TUN_IF, upstream 1.1.1.1/9.9.9.9" \
-    "dnsmasq: $TUN_ADDR:53 on $TUN_IF, upstream 1.1.1.1/9.9.9.9" \
-    "dnsmasq：$TUN_IF 上的 $TUN_ADDR:53，上游 1.1.1.1/9.9.9.9"
-mkdir -p /etc/dnsmasq.d
-cat >/etc/dnsmasq.d/susanin-ay.conf <<EOF
-# Susanin.Keenetic.AY: DNS-резолвер внутри туннеля.
-# Клиент (dns_lan в режиме AY) шлёт сюда, ответы идут через tun10.
-port=53
-listen-address=$TUN_ADDR
-bind-interfaces
-interface=$TUN_IF
-no-resolv
-server=1.1.1.1
-server=9.9.9.9
-cache-size=10000
+DP_DIR=/opt/dnsproxy
+DP_BIN=$DP_DIR/dnsproxy
+DP_UNIT=/etc/systemd/system/dnsproxy.service
+say "dnsproxy: $TUN_ADDR:53 на $TUN_IF (DoH/DoT + резервные апстримы)" \
+    "dnsproxy: $TUN_ADDR:53 on $TUN_IF (DoH/DoT + plain upstreams)" \
+    "dnsproxy：$TUN_IF 上的 $TUN_ADDR:53（DoH/DoT + 普通上游）"
+
+if [ ! -x "$DP_BIN" ]; then
+    if [ -x "$DIR/build/dnsproxy-linux-amd64" ]; then
+        install -d -m 0755 "$DP_DIR"
+        install -m 0755 "$DIR/build/dnsproxy-linux-amd64" "$DP_BIN"
+    else
+        TMPD=$(mktemp -d /tmp/dnsproxy.XXXXXX)
+        DP_URL="https://github.com/AdguardTeam/dnsproxy/releases/download/$DP_VER/dnsproxy-linux-amd64-$DP_VER.tar.gz"
+        say "скачиваю dnsproxy $DP_VER с GitHub" \
+            "downloading dnsproxy $DP_VER from GitHub" \
+            "从 GitHub 下载 dnsproxy $DP_VER"
+        dp_ok=0
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL -o "$TMPD/dnsproxy.tar.gz" "$DP_URL" && dp_ok=1 || dp_ok=0
+        fi
+        if [ "$dp_ok" = 0 ] && command -v wget >/dev/null 2>&1; then
+            wget -q -O "$TMPD/dnsproxy.tar.gz" "$DP_URL" && dp_ok=1 || dp_ok=0
+        fi
+        [ "$dp_ok" = 1 ] || { rm -rf "$TMPD"; die "не удалось скачать dnsproxy ($DP_URL)" \
+            "failed to download dnsproxy ($DP_URL)" \
+            "无法下载 dnsproxy（$DP_URL）"; }
+        tar -xzf "$TMPD/dnsproxy.tar.gz" -C "$TMPD" || { rm -rf "$TMPD"; die \
+            "не удалось распаковать dnsproxy" "failed to unpack dnsproxy" "无法解压 dnsproxy"; }
+        if command -v sha256sum >/dev/null 2>&1 && [ -n "${DP_SHA256:-}" ]; then
+            dp_sum=$(sha256sum "$TMPD/linux-amd64/dnsproxy" | awk '{print $1}')
+            if [ "$dp_sum" != "$DP_SHA256" ]; then
+                rm -rf "$TMPD"
+                die "контрольная сумма dnsproxy не совпала" \
+                    "dnsproxy checksum mismatch" \
+                    "dnsproxy 校验和不匹配"
+            fi
+        fi
+        install -d -m 0755 "$DP_DIR"
+        install -m 0755 "$TMPD/linux-amd64/dnsproxy" "$DP_BIN"
+        rm -rf "$TMPD"
+    fi
+fi
+[ -x "$DP_BIN" ] || die "нет dnsproxy: $DP_BIN" "no dnsproxy: $DP_BIN" "缺少 dnsproxy：$DP_BIN"
+
+if [ "$SVC" = systemd ]; then
+    cat > "$DP_UNIT" <<EOF
+[Unit]
+Description=dnsproxy — DNS-резолвер туннеля Susanin.Keenetic.AY
+Documentation=https://github.com/AdguardTeam/dnsproxy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$DP_BIN --listen=$TUN_ADDR --port=53 --upstream=https://dns.google/dns-query --upstream=tls://one.one.one.one --upstream=tls://dns.google --upstream=1.1.1.1:53 --upstream=9.9.9.9:53 --upstream=8.8.8.8:53 --upstream=8.8.4.4:53 --upstream=77.88.8.8:53 --upstream=1.0.0.1:53 --upstream-mode=parallel --bootstrap=1.1.1.1:53 --bootstrap=8.8.8.8:53 --fallback=77.88.8.8:53 --fallback=1.1.1.1:53 --cache --cache-size=4194304 --timeout=3s
+Restart=on-failure
+RestartSec=2
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
 EOF
-
-# Дистрибутивы по-разному подключают /etc/dnsmasq.d: Debian/Ubuntu передают
-# -7 в systemd-helper (CONFIG_DIR в /etc/default/dnsmasq), у Fedora/Arch
-# каталог может быть не подключён. Если drop-in не подхватится, dnsmasq либо
-# встанет на все адреса (конфликт с локальным резолвером), либо просто не будет
-# слушать адрес туннеля. Поэтому проверяем конфиг, юнит и defaults и, если
-# каталога нет, дописываем conf-dir.
-DM_CONF=/etc/dnsmasq.conf
-DM_OK=0
-if [ -f "$DM_CONF" ] && grep -qE '^[[:space:]]*conf-dir[[:space:]]*=[[:space:]]*/etc/dnsmasq\.d' "$DM_CONF" 2>/dev/null; then
-    DM_OK=1
-fi
-if [ "$DM_OK" = 0 ] && command -v systemctl >/dev/null 2>&1; then
-    if systemctl cat dnsmasq 2>/dev/null | grep -q 'dnsmasq\.d'; then
-        DM_OK=1
+    systemctl daemon-reload
+    if systemctl list-unit-files dnsmasq.service 2>/dev/null | grep -q dnsmasq; then
+        say "dnsmasq: отключаю (резолвер туннеля теперь dnsproxy)" \
+            "dnsmasq: disabling (the tunnel resolver is dnsproxy now)" \
+            "dnsmasq：正在停用（隧道解析器现为 dnsproxy）"
+        systemctl disable --now dnsmasq >/dev/null 2>&1 || true
     fi
-fi
-for f in /etc/default/dnsmasq /usr/share/dnsmasq/systemd-helper /etc/init.d/dnsmasq; do
-    if [ "$DM_OK" = 0 ] && [ -f "$f" ] && grep -q 'dnsmasq\.d' "$f" 2>/dev/null; then
-        DM_OK=1
+    rm -f /etc/dnsmasq.d/susanin-ay.conf
+    systemctl enable dnsproxy >/dev/null 2>&1 || true
+    if ! systemctl restart dnsproxy; then
+        journalctl -u dnsproxy -n 30 --no-pager 2>/dev/null || true
+        die "dnsproxy не запустился (журнал выше)" \
+            "dnsproxy failed to start (see the journal above)" \
+            "dnsproxy 启动失败（见上方日志）"
     fi
-done
-DM_APPENDED=0
-if [ "$DM_OK" = 0 ]; then
-    say "dnsmasq: подключаю /etc/dnsmasq.d в $DM_CONF" \
-        "dnsmasq: enabling /etc/dnsmasq.d in $DM_CONF" \
-        "dnsmasq：在 $DM_CONF 中启用 /etc/dnsmasq.d"
-    printf '\n# Susanin.Keenetic.AY: резолвер туннеля (drop-in в /etc/dnsmasq.d)\nconf-dir=/etc/dnsmasq.d/,*.conf\n' >> "$DM_CONF"
-    DM_APPENDED=1
-fi
-
-enable_service dnsmasq
-if ! restart_service dnsmasq; then
-    journalctl -u dnsmasq -n 30 --no-pager 2>/dev/null || true
-    die "dnsmasq не запустился (журнал выше)" \
-        "dnsmasq failed to start (see the journal above)" \
-        "dnsmasq 启动失败（见上方日志）"
-fi
-sleep 1
-if ! service_active dnsmasq; then
-    journalctl -u dnsmasq -n 30 --no-pager 2>/dev/null || true
-    die "dnsmasq не активен (журнал выше)" \
-        "dnsmasq is not active (see the journal above)" \
-        "dnsmasq 未运行（见上方日志）"
-fi
-# Поведенческая проверка: слушает ли dnsmasq адрес туннеля. Если нет и
-# conf-dir ещё не дописан — дописываем и перезапускаем один раз.
-if command -v ss >/dev/null 2>&1 && ! ss -lun 2>/dev/null | grep -q "$TUN_ADDR:53"; then
-    if [ "$DM_APPENDED" = 0 ]; then
-        say "dnsmasq не слушает $TUN_ADDR:53 — дописываю conf-dir и перезапускаю" \
-            "dnsmasq is not listening on $TUN_ADDR:53 — adding conf-dir and restarting" \
-            "dnsmasq 未监听 $TUN_ADDR:53——追加 conf-dir 并重启"
-        printf '\n# Susanin.Keenetic.AY: резолвер туннеля (drop-in в /etc/dnsmasq.d)\nconf-dir=/etc/dnsmasq.d/,*.conf\n' >> "$DM_CONF"
-        restart_service dnsmasq || true
-        sleep 1
+    sleep 2
+    if ! systemctl is-active --quiet dnsproxy; then
+        journalctl -u dnsproxy -n 30 --no-pager 2>/dev/null || true
+        die "dnsproxy не активен (журнал выше)" \
+            "dnsproxy is not active (see the journal above)" \
+            "dnsproxy 未运行（见上方日志）"
     fi
+    if command -v ss >/dev/null 2>&1 && ! ss -lun 2>/dev/null | grep -q "$TUN_ADDR:53"; then
+        die "dnsproxy не слушает $TUN_ADDR:53 — проверьте journalctl -u dnsproxy" \
+            "dnsproxy is not listening on $TUN_ADDR:53 — check journalctl -u dnsproxy" \
+            "dnsproxy 未监听 $TUN_ADDR:53——请检查 journalctl -u dnsproxy"
+    fi
+    say "DNS туннеля работает: $TUN_ADDR:53 (dnsproxy)" \
+        "tunnel DNS is working: $TUN_ADDR:53 (dnsproxy)" \
+        "隧道 DNS 工作正常：$TUN_ADDR:53（dnsproxy）"
+else
+    say "systemd не найден — dnsproxy не настроен автоматически; поднимите резолвер $TUN_ADDR:53 вручную" \
+        "systemd not found — dnsproxy was not configured automatically; run a resolver on $TUN_ADDR:53 manually" \
+        "未找到 systemd——未自动配置 dnsproxy；请手动在 $TUN_ADDR:53 运行 DNS 解析器"
 fi
-if command -v ss >/dev/null 2>&1 && ! ss -lun 2>/dev/null | grep -q "$TUN_ADDR:53"; then
-    die "dnsmasq не слушает $TUN_ADDR:53 — проверьте /etc/dnsmasq.d/susanin-ay.conf" \
-        "dnsmasq is not listening on $TUN_ADDR:53 — check /etc/dnsmasq.d/susanin-ay.conf" \
-        "dnsmasq 未监听 $TUN_ADDR:53——请检查 /etc/dnsmasq.d/susanin-ay.conf"
-fi
-say "DNS туннеля работает: $TUN_ADDR:53" \
-    "tunnel DNS is working: $TUN_ADDR:53" \
-    "隧道 DNS 工作正常：$TUN_ADDR:53"
 
 # --- файрвол: UDP-порт туннеля ---------------------------------------------
 # На Ubuntu порт обычно закрыт только security group облака, а на
@@ -570,7 +598,7 @@ cat <<EOF
 UDP-порт:                            $PORT
 $KEYTXT
 Туннель:                             $TUN_IF ($TUN_IP)
-DNS туннеля:                         $TUN_ADDR:53 (dnsmasq, 1.1.1.1/9.9.9.9)
+DNS туннеля:                         $TUN_ADDR:53 (dnsproxy, DoH/DoT + 1.1.1.1/9.9.9.9)
 
 Проверка и обслуживание:
   $STATUS_CMD
@@ -591,7 +619,7 @@ cat <<EOF
 UDP 端口：                           $PORT
 $KEYTXT
 隧道：                               $TUN_IF ($TUN_IP)
-隧道 DNS：                           $TUN_ADDR:53 (dnsmasq, 1.1.1.1/9.9.9.9)
+隧道 DNS：                           $TUN_ADDR:53 (dnsproxy, DoH/DoT + 1.1.1.1/9.9.9.9)
 
 检查与维护：
   $STATUS_CMD
@@ -612,7 +640,7 @@ Server (in the Susanin.Keenetic panel): $ADDR
 UDP port:                            $PORT
 $KEYTXT
 Tunnel:                              $TUN_IF ($TUN_IP)
-Tunnel DNS:                          $TUN_ADDR:53 (dnsmasq, 1.1.1.1/9.9.9.9)
+Tunnel DNS:                          $TUN_ADDR:53 (dnsproxy, DoH/DoT + 1.1.1.1/9.9.9.9)
 
 Checks and maintenance:
   $STATUS_CMD

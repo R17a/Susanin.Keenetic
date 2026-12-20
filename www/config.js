@@ -2117,16 +2117,24 @@
   function aySrvWarnMaybe() {
     if (!confValues || confValues.egress_type !== 'ay') return;
     if (!$('ay-srvwarn')) return;
-    fetch('/api/status', { cache: 'no-store', headers: authHeaders() })
+    /* Показываем окно, только если сервер реально не подтвердил v2
+     * (старая серверная часть). Версию агента для этого не используем. */
+    fetch('/api/ay', { cache: 'no-store', headers: authHeaders() })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        var ver = (d && d.version) || '';
-        try {
-          if (ver && localStorage.getItem('susanin_ay_srvwarn') === ver) return;
-        } catch (e) {}
-        aySrvWarnShow(ver);
+        if (!d || d.state !== 'connected' || d.v2) return;
+        fetch('/api/status', { cache: 'no-store', headers: authHeaders() })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (s) {
+            var ver = (s && s.version) || '';
+            try {
+              if (ver && localStorage.getItem('susanin_ay_srvwarn') === ver) return;
+            } catch (e) {}
+            aySrvWarnShow(ver);
+          })
+          .catch(function () { aySrvWarnShow(''); });
       })
-      .catch(function () { aySrvWarnShow(''); });
+      .catch(function () {});
   }
 
   (function aySrvWarnBind() {

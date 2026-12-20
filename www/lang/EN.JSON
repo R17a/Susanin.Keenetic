@@ -68,7 +68,7 @@
   "cfg.ay.install.update.tip": "Re-install the AY server bundle on the current server",
   "cfg.ay.noTransport": "transport not included in this build",
   "cfg.ay.srvwarn.ok": "Got it",
-  "cfg.ay.srvwarn.text": "Version 0.5.10 added random padding to AY packets; it works in both directions only with the updated server part. Open the Susanin.Keenetic.AY section and press Update: the key and config on the server are kept. Without the update the tunnel works as before.",
+  "cfg.ay.srvwarn.text": "The AY server part uses an older protocol version. Open the Susanin.Keenetic.AY section and press Update: the key and config on the server are kept. Without the update the tunnel works as before.",
   "cfg.ay.srvwarn.title": "AY server part needs an update",
   "cfg.ay.state.connected": "connected",
   "cfg.ay.state.connecting": "connecting…",

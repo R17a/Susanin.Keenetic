@@ -1123,7 +1123,7 @@ static int do_install(struct ayi_state *st, const char *password, const char *la
         if (pick(out, "AYI_PM=", pm, sizeof pm) != 0)
             return fail(st, "на сервере нет пакетного менеджера "
                             "(apt/dnf/yum/pacman/zypper/apk): установите "
-                            "iptables, iproute2, procps и dnsmasq вручную");
+                            "iptables, iproute2, procps, tar и curl вручную");
         if (strstr(out, "AYI_SYSTEMD=1") == NULL)
             return fail(st, "на сервере нет systemd: выберите установку в Docker");
     }

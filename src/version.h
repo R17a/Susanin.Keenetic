@@ -1,6 +1,6 @@
 #ifndef SUSANIN_VERSION_H
 #define SUSANIN_VERSION_H
 
-#define SUSANIN_VERSION "0.5.10"
+#define SUSANIN_VERSION "0.5.11"
 
 #endif

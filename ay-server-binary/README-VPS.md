@@ -26,6 +26,13 @@ CentOS/RHEL), `pacman` (Arch), `zypper` (openSUSE), `apk` (Alpine); служба
 - `server/tools/vps-setup.sh` — sysctl (в т.ч. UDP-буферы под RTT туннеля)/NAT/MSS/rp_filter (вызывается установщиком);
 - `SHA256SUMS` — контрольные суммы.
 
+DNS-резолвер туннеля — [AdGuard dnsproxy](https://github.com/AdguardTeam/dnsproxy)
+v0.87.1: установщик скачивает его с GitHub (нужны `curl`/`wget` и `tar`) и
+ставит службой `dnsproxy` на `10.23.0.1:53` (DoH/DoT-апстримы + обычные
+1.1.1.1/9.9.9.9/8.8.8.8/8.8.4.4/77.88.8.8/1.0.0.1, опрос параллельный).
+Старый `dnsmasq` отключается. Без сети бинарник можно положить в
+`build/dnsproxy-linux-amd64`.
+
 ### Установка
 
 ```sh
@@ -44,6 +51,8 @@ sudo AY_LANG=zh sh install-vps.sh # 简体中文
 ```sh
 systemctl status susanin-tunnel-server
 journalctl -u susanin-tunnel-server -n 50 --no-pager
+systemctl status dnsproxy
+journalctl -u dnsproxy -n 50 --no-pager
 ```
 
 ### Docker
@@ -55,7 +64,7 @@ sudo sh install-vps.sh --docker
 Образ собирается на самом сервере из статического бинарника (`FROM scratch`),
 внешний registry не нужен. Контейнер работает в сети хоста с `NET_ADMIN` и
 `/dev/net/tun`, поэтому tun-интерфейс создаётся в сети хоста, а NAT/MSS и
-dnsmasq настраиваются на нём же, как при обычной установке. Журнал службы —
+dnsproxy настраиваются на нём же, как при обычной установке. Журнал службы —
 `docker logs -f susanin-tunnel-server`; ключ и конфиг остаются в `/etc/susanin`
 и переживают переустановку. Docker должен быть установлен заранее
 (`docker info` должен отвечать).
@@ -77,7 +86,7 @@ dnsmasq настраиваются на нём же, как при обычно�
 - `ay_key` — содержимое `/etc/susanin/tunnel.key`.
 
 DNS клиентов LAN при `dns_lan=1` и `dns_lan_via=ay` идёт на `10.23.0.1:53`;
-серверный `dnsmasq` поднимает этот адрес сам.
+серверный `dnsproxy` слушает этот адрес сам.
 
 ### Firewall
 
@@ -117,6 +126,13 @@ need a separate build.
 - `server/tools/vps-setup.sh` — sysctl (including UDP buffers for the tunnel RTT)/NAT/MSS/rp_filter (called by the installer);
 - `SHA256SUMS` — checksums.
 
+The tunnel DNS resolver is [AdGuard dnsproxy](https://github.com/AdguardTeam/dnsproxy)
+v0.87.1: the installer downloads it from GitHub (requires `curl`/`wget` and
+`tar`) and runs it as the `dnsproxy` service on `10.23.0.1:53` (DoH/DoT
+upstreams + plain 1.1.1.1/9.9.9.9/8.8.8.8/8.8.4.4/77.88.8.8/1.0.0.1, parallel
+mode). The old `dnsmasq` is disabled. For an offline install put the binary
+into `build/dnsproxy-linux-amd64`.
+
 ### Install
 
 ```sh
@@ -135,6 +151,8 @@ After installation:
 ```sh
 systemctl status susanin-tunnel-server
 journalctl -u susanin-tunnel-server -n 50 --no-pager
+systemctl status dnsproxy
+journalctl -u dnsproxy -n 50 --no-pager
 ```
 
 ### Docker
@@ -146,7 +164,7 @@ sudo sh install-vps.sh --docker
 The image is built on the server itself from the static binary (`FROM scratch`),
 so no external registry is needed. The container runs on the host network with
 `NET_ADMIN` and `/dev/net/tun`: the tun interface is created in the host network,
-and NAT/MSS and dnsmasq are configured on it exactly like the regular install.
+and NAT/MSS and dnsproxy are configured on it exactly like the regular install.
 The service log is `docker logs -f susanin-tunnel-server`; the key and config
 stay in `/etc/susanin` and survive reinstalls. Docker must be installed in
 advance (`docker info` must respond).
@@ -168,7 +186,7 @@ The installer prints the key and the address. In the router panel:
 - `ay_key` — contents of `/etc/susanin/tunnel.key`.
 
 With `dns_lan=1` and `dns_lan_via=ay`, LAN clients resolve through
-`10.23.0.1:53`; the server-side `dnsmasq` listens on that address.
+`10.23.0.1:53`; the server-side `dnsproxy` listens on that address.
 
 ### Firewall
 
@@ -207,6 +225,12 @@ The installer sets up NAT/MSS for traffic from `10.23.0.0/24`.
 - `server/tools/vps-setup.sh` — sysctl（含按隧道 RTT 调整的 UDP 缓冲区）/NAT/MSS/rp_filter（由安装脚本调用）；
 - `SHA256SUMS` — 校验和。
 
+隧道的 DNS 解析器是 [AdGuard dnsproxy](https://github.com/AdguardTeam/dnsproxy)
+v0.87.1：安装脚本从 GitHub 下载（需要 `curl`/`wget` 和 `tar`），以 `dnsproxy`
+服务监听 `10.23.0.1:53`（DoH/DoT 上游 + 普通
+1.1.1.1/9.9.9.9/8.8.8.8/8.8.4.4/77.88.8.8/1.0.0.1 并行查询）。旧的
+`dnsmasq` 会被停用。离线安装可将二进制文件放到 `build/dnsproxy-linux-amd64`。
+
 ### 安装
 
 ```sh
@@ -224,6 +248,8 @@ sudo AY_LANG=zh sh install-vps.sh # 简体中文
 ```sh
 systemctl status susanin-tunnel-server
 journalctl -u susanin-tunnel-server -n 50 --no-pager
+systemctl status dnsproxy
+journalctl -u dnsproxy -n 50 --no-pager
 ```
 
 ### Docker
@@ -234,7 +260,7 @@ sudo sh install-vps.sh --docker
 
 镜像在服务器上由静态二进制文件构建（`FROM scratch`），无需外部 registry。
 容器使用主机网络，带 `NET_ADMIN` 和 `/dev/net/tun`：tun 接口创建在主机网络中，
-NAT/MSS 和 dnsmasq 也配置在主机上，与普通安装相同。服务日志：
+NAT/MSS 和 dnsproxy 也配置在主机上，与普通安装相同。服务日志：
 `docker logs -f susanin-tunnel-server`；密钥和配置保存在 `/etc/susanin`，
 重装不会覆盖。需要预先安装 Docker（`docker info` 应有响应）。
 
@@ -254,7 +280,7 @@ NAT/MSS 和 dnsmasq 也配置在主机上，与普通安装相同。服务日志
 - `ay_key` — `/etc/susanin/tunnel.key` 的内容。
 
 当 `dns_lan=1` 且 `dns_lan_via=ay` 时，局域网客户端的 DNS 请求走
-`10.23.0.1:53`，由服务器端的 `dnsmasq` 响应。
+`10.23.0.1:53`，由服务器端的 `dnsproxy` 响应。
 
 ### 防火墙
 

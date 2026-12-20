@@ -68,7 +68,7 @@
   "cfg.ay.install.update.tip": "在当前服务器上重新安装 AY 服务端文件",
   "cfg.ay.noTransport": "此版本不含该传输",
   "cfg.ay.srvwarn.ok": "明白了",
-  "cfg.ay.srvwarn.text": "0.5.10 版本为 AY 数据包增加了随机填充；只有更新服务端后双向才生效。请打开 Susanin.Keenetic.AY 部分并点击“更新”：服务器上的密钥和配置将保留。不更新时隧道照常工作。",
+  "cfg.ay.srvwarn.text": "AY 服务端使用旧版协议。请打开 Susanin.Keenetic.AY 部分并点击“更新”：服务器上的密钥和配置将保留。不更新时隧道照常工作。",
   "cfg.ay.srvwarn.title": "AY 服务端需要更新",
   "cfg.ay.state.connected": "已连接",
   "cfg.ay.state.connecting": "正在连接…",
