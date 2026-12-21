@@ -3,7 +3,7 @@
 **Адаптивная VPN-маршрутизация для KeeneticOS (Entware) · Adaptive VPN routing for KeeneticOS · 面向 KeeneticOS 的自适应 VPN 路由**
 
 [![Language: C11](https://img.shields.io/badge/C-11-blue?logo=c&logoColor=white)](src)
-[![KeeneticOS 5.1.4-5.1.5](https://img.shields.io/badge/KeeneticOS-5.1.4--5.1.5-orange)](README.md)
+[![KeeneticOS 5.2.2](https://img.shields.io/badge/KeeneticOS-5.2.2-orange)](README.md)
 [![Entware required](https://img.shields.io/badge/Entware-required-orange)](README.md)
 [![Architectures](https://img.shields.io/badge/arch-mipsel%20%7C%20mips%20%7C%20aarch64%20%7C%20armv7%20%7C%20x86__64-lightgrey)](README.md)
 [![License](https://img.shields.io/github/license/R17a/Susanin.Keenetic)](LICENSE)
@@ -27,7 +27,7 @@ VPN недоступен — всё идёт напрямую. Есть и пр�
 идти через VPN **всегда** (без ручных списков IP — только имена, как в Keenetic).
 
 **Статус: релиз 0.5.5.** Поддерживается и проверяется на Keenetic Viva (MT7621, MIPS),
-KeeneticOS 5.1.4–5.1.5, Entware, туннели WireGuard/AmneziaWG (`nwg0`/`nwg1`),
+KeeneticOS 5.2.2, Entware, туннели WireGuard/AmneziaWG (`nwg0`/`nwg1`),
 Xray VLESS+REALITY и VLESS+WS+TLS (`egress_type=tproxy`), Keenetic Giga/Ultra.
 
 **Что делает**
@@ -135,7 +135,7 @@ list of domains that must **always** go through the VPN (no manual IP lists —
 names only, like in Keenetic).
 
 **Status: release 0.5.5.** Supported and tested on Keenetic Viva (MT7621, MIPS),
-KeeneticOS 5.1.4–5.1.5, Entware, WireGuard/AmneziaWG tunnels (`nwg0`/`nwg1`),
+KeeneticOS 5.2.2, Entware, WireGuard/AmneziaWG tunnels (`nwg0`/`nwg1`),
 Xray VLESS+REALITY and VLESS+WS+TLS (`egress_type=tproxy`), Keenetic Giga/Ultra.
 
 **What it does**
@@ -229,7 +229,7 @@ VPN 路由）实现，并移植到 Keenetic/Entware 路由器。
 VPN」的域名列表（无需手工维护 IP 列表——只写域名，和 Keenetic 一样）。
 
 **状态：0.5.5 版。** 支持并在 Keenetic Viva（MT7621，MIPS）、KeeneticOS
-5.1.4–5.1.5、Entware、WireGuard/AmneziaWG 隧道（`nwg0`/`nwg1`）、
+5.2.2、Entware、WireGuard/AmneziaWG 隧道（`nwg0`/`nwg1`）、
 Xray VLESS+REALITY 及 VLESS+WS+TLS（`egress_type=tproxy`）、Keenetic Giga/Ultra 上验证。
 
 **功能**
