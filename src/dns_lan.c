@@ -1077,7 +1077,7 @@ static int dl_tcp_verify(const dl_pend *p, const struct sockaddr_in *to,
     }
     n = (int)recv(fd, buf, (size_t)len, MSG_WAITALL);
     close(fd);
-    if (n != len || ((buf[0] << 8) | buf[1]) != p->id)
+    if (n != len || (unsigned)((buf[0] << 8) | buf[1]) != p->id)
         return -1;
     memcpy(out, buf, (size_t)len);
     return len;
