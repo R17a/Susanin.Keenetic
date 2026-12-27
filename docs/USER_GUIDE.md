@@ -259,7 +259,8 @@ wget -qO- https://raw.githubusercontent.com/R17a/Susanin.Keenetic/main/install.s
 ## Обновление и удаление
 
 ```sh
-sh /opt/susanin/tools/susanin.sh update 0.4.6     # или latest — последний релиз
+sh /opt/susanin/tools/susanin.sh update           # последний релиз
+sh /opt/susanin/tools/susanin.sh update 0.5.12    # конкретная версия
 sh /opt/susanin/tools/susanin.sh uninstall        # снять, конфиг сохранить
 sh /opt/susanin/tools/susanin.sh uninstall --purge # удалить всё
 ```

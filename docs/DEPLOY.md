@@ -96,17 +96,25 @@ sh install.sh --yes
 # .ipk:
 opkg install /opt/tmp/susanin-keenetic_0.4.6_mipsel-3.4.ipk
 
-# tar-архив:
-sh /opt/susanin/tools/susanin.sh update 0.4.6     # или latest
+# tar-архив — последний релиз:
+sh /opt/susanin/tools/susanin.sh update
+
+# tar-архив — конкретная версия:
+sh /opt/susanin/tools/susanin.sh update 0.5.12
 
 # без автодополнения списков (vpn_always.txt / vpn_never.txt не трогаются):
-sh /opt/susanin/tools/susanin.sh update 0.4.6 --keep-lists
+sh /opt/susanin/tools/susanin.sh update 0.5.12 --keep-lists
 ```
 
 `susanin.sh update` определяет установленную версию и архитектуру, скачивает
 deploy-архив из Releases, сохраняет конфиг/списки/состояние, дописывает новые
 ключи и перезапускает службу. Перед обновлением полезно сохранить копию:
 `cp -a /opt/susanin/etc /opt/susanin/etc.bak-$(date +%F-%H%M)`.
+
+Последний релиз ставится без номера версии (`susanin.sh update`); то же самое
+явно — `susanin.sh update --version latest`. Позиционно `latest` не
+принимается: после `update` можно указать только номер версии (`0.5.12` или
+`v0.5.12`).
 
 `--keep-lists` (синоним `--no-lists`) выключает только merge списков: оба файла
 остаются байт в байт, всё остальное (бинарь, `tools/`, `www/`, новые ключи

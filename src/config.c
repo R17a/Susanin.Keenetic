@@ -237,7 +237,7 @@ void config_set_defaults(susanin_config *c)
     snprintf(c->lang, sizeof(c->lang), "%s", "ru");   /* язык журнала */
     c->dns_lan = 0;                  /* DNS клиентов через туннель — по желанию */
     snprintf(c->dns_lan_upstream, sizeof(c->dns_lan_upstream), "%s",
-             "8.8.8.8,1.1.1.1");
+             "9.9.9.9");
     c->dns_lan_fallback = 1;         /* туннель молчит — спросить напрямую */
     c->dns_lan_smart = 1;            /* локальный резолвер быстрее туннеля */
     c->dns_lan_thread = 0;           /* по умолчанию — прежний тик движка */

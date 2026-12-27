@@ -144,7 +144,7 @@
   "cfg.dns_lan_smart.label": "Сначала локальный резолвер",
   "cfg.dns_lan_thread.desc": "да — свой опрос сокетов с шагом 50 мс, не зависит от тика движка; нужно там, где тик редкий и обмен через SOCKS не успевает",
   "cfg.dns_lan_thread.label": "Форвардер в своём потоке",
-  "cfg.dns_lan_upstream.desc": "через запятую, IPv4: 8.8.8.8,1.1.1.1",
+  "cfg.dns_lan_upstream.desc": "через запятую, IPv4: 9.9.9.9",
   "cfg.dns_lan_upstream.label": "Upstream-ы форвардера",
   "cfg.dns_sniff.desc": "зеркально смотреть DNS-ответы; штатный DNS не трогается",
   "cfg.dns_sniff.label": "Снифинг включён",

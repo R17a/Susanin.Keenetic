@@ -596,7 +596,7 @@ wget -qO- https://raw.githubusercontent.com/R17a/Susanin.Keenetic/main/bootstrap
 обновление не касалось списков вообще, добавьте флаг `--keep-lists`:
 
 ```sh
-sh /opt/susanin/tools/susanin.sh update v0.4.6 --keep-lists
+sh /opt/susanin/tools/susanin.sh update v0.5.12 --keep-lists
 sh install.sh --keep-lists          # то же для установки
 ```
 
@@ -614,10 +614,11 @@ sh install.sh --keep-lists          # то же для установки
 opkg install /opt/tmp/susanin-keenetic_0.4.6_mipsel-3.4.ipk   # или opkg upgrade при включённом фиде
 
 # скриптом (tar-архив):
-sh /opt/susanin/tools/susanin.sh update 0.4.6    # или `susanin update 0.4.6`; latest = последний релиз
+sh /opt/susanin/tools/susanin.sh update          # последний релиз (latest)
+sh /opt/susanin/tools/susanin.sh update 0.5.12   # конкретная версия; или `susanin update 0.5.12`
 
 # то же, но списки vpn_always.txt / vpn_never.txt не трогать вообще:
-sh /opt/susanin/tools/susanin.sh update 0.4.6 --keep-lists
+sh /opt/susanin/tools/susanin.sh update 0.5.12 --keep-lists
 ```
 
 > `susanin.sh update` сам определяет установленную версию и архитектуру, скачивает
@@ -662,7 +663,7 @@ sh /opt/susanin/tools/susanin.sh install    # datapath up + setup
 | Версия | `sh /opt/susanin/tools/susanin.sh version` (то же, что `susanin-agent version`) |
 | Снять правила | `sh /opt/susanin/tools/susanin.sh down` |
 | Убрать IP/домен из кэша | `sh /opt/susanin/tools/susanin.sh reset <ip|домен>` (синоним `forget`) |
-| Обновление | `sh /opt/susanin/tools/susanin.sh update 0.4.6` (или `latest`); без правки списков — `… update 0.4.6 --keep-lists` |
+| Обновление | `sh /opt/susanin/tools/susanin.sh update 0.5.12` (без версии — последний релиз); без правки списков — `… update 0.5.12 --keep-lists` |
 | Удаление | `sh /opt/susanin/tools/susanin.sh uninstall [--purge]` |
 | Добавить IP в VPN вручную | `sh /opt/susanin/tools/susanin.sh add <ip> tcp test` |
 
@@ -744,7 +745,7 @@ docker build -f Dockerfile.cross -t susanin-build .
 | `ok_evict_misses` | сколько подряд «сбоев» до снятия адреса из `ok` (гистерезис; 1 = сразу) | `3` |
 | `dns_sniff` / `dns_sniff_iface` | зеркальный захват DNS (домен → IP); пусто = все LAN-интерфейсы. Мост захватывается через свои порты (`/sys/class/net/<br>/brif`): ответы роутера клиенту уходят портом, и сокет на самом `br*` их не видит. Сводка (`status`, `why`) печатает шаги `frames/udp53/queries/answers/parse_fail/stored`; в `disk_mode=soft` снимок сводки пишется в tmpfs | `0` / (пусто) |
 | `dns_lan` | DNS клиентов LAN через туннель: `1` = DNAT udp/53 на локальный форвардер (5399); путь — SOCKS-Xray (DNS-over-TCP: UDP в `vless`+`vision` не проходит) при `egress_type=tproxy` или интерфейс туннеля при `egress_type=interface`; `0` = выключено. Правила ставятся только когда порт держит сам агент, и снимаются сторожем (`tools/dnslan-guard.sh`), если он перестал: смерть агента не оставляет LAN без DNS | `0` |
-| `dns_lan_upstream` | upstream-ы форвардера через запятую (IPv4, порт 53) | `8.8.8.8,1.1.1.1` |
+| `dns_lan_upstream` | upstream-ы форвардера через запятую (IPv4, порт 53) | `9.9.9.9` |
 | `dns_lan_smart` | `1` = сначала локальный резолвер (быстро), в туннель — только если ответ пуст или подменён (`127.0.0.1`); `0` = всё через туннель | `1` |
 | `dns_lan_fallback` | `1` = туннель не ответил — спросить напрямую (fail-open), `0` = отдать пусто | `1` |
 | `lang` | язык сообщений журнала: `ru` | `en` | `zh`. Словари — `lang/slog.json` (RU/EN/ZH), из них собирается `src/lang_catalog.c`; переключение языка в панели передаёт `lang` агенту, поэтому файл и новые строки лога пишутся на выбранном языке. Без перевода строка остаётся русской | `ru` |

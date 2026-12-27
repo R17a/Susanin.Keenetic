@@ -73,9 +73,9 @@ static int dl_tun_timeout_ms(void);
 /* Жёсткий бюджет на запрос: клиент ждёт не дольше. 2000 мс не хватало:
  * главный цикл агента периодически занят (обновление списков, батч ipset,
  * перепроверка датаплейна), тик форвардера опаздывал, и запрос получал
- * SERVFAIL хотя ответ уже был готов. 4000 мс — ниже типового клиентского
- * таймаута (5 с) и с запасом на два пропущенных тика. */
-#define DL_T_HARD_MS    4000
+ * SERVFAIL хотя ответ уже был готов. 5000 мс — с запасом на пропущенные
+ * тики; это ровно клиентский таймаут, поэтому ответ успевает дойти. */
+#define DL_T_HARD_MS    5000
 #define DL_MAX_TCP      16      /* одновременных обменов с SOCKS */
 
 /* Причина обрыва обмена с SOCKS (для журнала). */
@@ -1005,6 +1005,84 @@ static int dl_tcp_connected(int fd)
     return 1;
 }
 
+/* Контрольная проверка NXDOMAIN с прямого UDP-пути: тот же запрос по TCP/53
+ * к тому же резолверу. Подмена ответов публичных резолверов идёт только по
+ * UDP; TCP-ответ считается настоящим. Путь редкий (только fail-open), поэтому
+ * короткий блокирующий обмен здесь допустим. Возврат: длина ответа или -1. */
+static int dl_tcp_verify(const dl_pend *p, const struct sockaddr_in *to,
+                         unsigned char *out, int outn, int timeout_ms)
+{
+    struct pollfd pf;
+    struct timeval tv;
+    unsigned char buf[1510];
+    int fd, n, len, total, err = 0, fl;
+    socklen_t el = sizeof(err);
+
+    if (!to || p->qlen < 12 || p->qlen > 1500 || outn < 12)
+        return -1;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    dl_cloexec(fd);
+    fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (connect(fd, (const struct sockaddr *)to, sizeof(*to)) != 0 &&
+        errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    pf.fd = fd;
+    pf.events = POLLOUT;
+    pf.revents = 0;
+    if (poll(&pf, 1, timeout_ms) <= 0 ||
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) != 0 || err != 0) {
+        close(fd);
+        return -1;
+    }
+    /* Дальше — блокирующий обмен с таймаутом на приём. */
+    (void)fcntl(fd, F_SETFL, fl);
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    buf[0] = (unsigned char)(p->qlen >> 8);
+    buf[1] = (unsigned char)(p->qlen & 0xff);
+    memcpy(buf + 2, p->q, (size_t)p->qlen);
+    total = p->qlen + 2;
+    for (n = 0; n < total; ) {
+        ssize_t w = send(fd, buf + n, (size_t)(total - n), MSG_NOSIGNAL);
+
+        if (w > 0) {
+            n += (int)w;
+            continue;
+        }
+        if (w < 0 && errno == EINTR)
+            continue;
+        close(fd);
+        return -1;
+    }
+    n = (int)recv(fd, buf, 2, MSG_WAITALL);
+    if (n != 2) {
+        close(fd);
+        return -1;
+    }
+    len = (buf[0] << 8) | buf[1];
+    if (len < 12 || len > outn || len > (int)sizeof(buf)) {
+        close(fd);
+        return -1;
+    }
+    n = (int)recv(fd, buf, (size_t)len, MSG_WAITALL);
+    close(fd);
+    if (n != len || ((buf[0] << 8) | buf[1]) != p->id)
+        return -1;
+    memcpy(out, buf, (size_t)len);
+    return len;
+}
+
 /* Начать обмен: неблокирующий connect к SOCKS-порту Xray. */
 static int dl_tcp_start(dl_pend *p)
 {
@@ -1725,6 +1803,24 @@ static void dl_drain_clients(void)
                     dl_name_fmt(nm, sizeof(nm), p->name);
                     dl_warn("прямой ответ подменён (127/0.0.0.0) — SERVFAIL клиенту (%s)", nm);
                     dl_pend_fail(p, 2);
+                } else if ((q[3] & 0x0f) == 3) {
+                    /* NXDOMAIN с прямого UDP-пути: публичные резолверы по UDP
+                     * подменяются (MSK-IX), а по TCP — нет. Переспрашиваем
+                     * тот же резолвер по TCP и отдаём только его ответ. */
+                    unsigned char tb[1500];
+                    int tn = dl_tcp_verify(p, g_fb_n > 0 ? &g_fb_up[0] : &g_up[0],
+                                           tb, (int)sizeof(tb), 900);
+
+                    if (tn > 0) {
+                        g_q_direct++;
+                        dl_pend_done(p, tb, tn);
+                    } else {
+                        char nm[96];
+                        g_q_fail++;
+                        dl_name_fmt(nm, sizeof(nm), p->name);
+                        dl_warn("прямой NXDOMAIN не подтвердился по TCP — SERVFAIL клиенту (%s)", nm);
+                        dl_pend_fail(p, 2);
+                    }
                 } else {
                     g_q_direct++;
                     dl_pend_done(p, q, n);
@@ -1894,6 +1990,22 @@ static void dl_expire(void)
     int i;
     long long now = dl_now_ms();
 
+    /* Самовосстановление: g_tcp_active — число занятых TCP-обменов (SOCKS и
+     * AY). Если он разошёлся с реальностью, слоты не освобождаются, новые
+     * запросы навсегда стоят в очереди state=4 — такое лечил только
+     * перезапуск. Сверяем на каждом проходе и выравниваем по факту. */
+    {
+        int real = 0;
+
+        for (i = 0; i < DNS_LAN_PEND; i++)
+            if (g_pend[i].used && g_pend[i].tfd >= 0)
+                real++;
+        if (real != g_tcp_active) {
+            dl_warn("счётчик TCP-обменов разошёлся (%d vs %d) — выравниваю",
+                    g_tcp_active, real);
+            g_tcp_active = real;
+        }
+    }
     for (i = 0; i < DNS_LAN_PEND; i++) {
         dl_pend *p = &g_pend[i];
         long long age;
@@ -1911,8 +2023,8 @@ static void dl_expire(void)
             if (p->state == 5)
                 g_f_tcp++;
             dl_name_fmt(nm, sizeof(nm), p->name);
-            dl_warn("запрос дольше %d мс — SERVFAIL клиенту (%s)",
-                    DL_T_HARD_MS, nm);
+            dl_warn("запрос дольше %d мс — SERVFAIL клиенту (%s; state %d, stage %d)",
+                    DL_T_HARD_MS, nm, p->state, p->stage);
             dl_pend_fail(p, 2);
             continue;
         }
@@ -2016,11 +2128,12 @@ static void dl_parse_upstreams(const susanin_config *cfg)
         }
     }
     if (g_up_n == 0) {
-        inet_pton(AF_INET, "8.8.8.8", &g_up[0].sin_addr);
-        inet_pton(AF_INET, "1.1.1.1", &g_up[1].sin_addr);
-        g_up[0].sin_family = g_up[1].sin_family = AF_INET;
-        g_up[0].sin_port = g_up[1].sin_port = htons(53);
-        g_up_n = 2;
+        /* Прямой (fail-open) путь: только Quad9. UDP-ответы 8.8.8.8/1.1.1.1
+         * в РФ подменяются (NXDOMAIN от MSK-IX), 9.9.9.9 — нет. */
+        inet_pton(AF_INET, "9.9.9.9", &g_up[0].sin_addr);
+        g_up[0].sin_family = AF_INET;
+        g_up[0].sin_port = htons(53);
+        g_up_n = 1;
     }
     /* Запомним настроенные upstream'ы до подмены на AY-резолвер: это
      * настоящий запасной путь через WAN, а не тот же 10.23.0.1. */

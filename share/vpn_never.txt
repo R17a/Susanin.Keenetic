@@ -139,3 +139,8 @@ qcloud.com
 # === Альфа-Банк: банк отклоняет с иностранного выхода (антифрод), только прямо ===
 alfabank.ru
 *.alfabank.ru
+
+# === VK Video CDN (vk*.vkuser.net): сегменты видео — только напрямую ===
+vkuser.net
+*.vkuser.net
+178.185.180.67

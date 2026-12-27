@@ -144,7 +144,7 @@
   "cfg.dns_lan_smart.label": "先问本地解析器",
   "cfg.dns_lan_thread.desc": "是 - 自己以 50 毫秒步长轮询套接字，不依赖引擎节拍；适用于节拍稀疏、SOCKS 交换来不及的情况",
   "cfg.dns_lan_thread.label": "转发器使用独立线程",
-  "cfg.dns_lan_upstream.desc": "逗号分隔的 IPv4：8.8.8.8,1.1.1.1",
+  "cfg.dns_lan_upstream.desc": "逗号分隔的 IPv4：9.9.9.9",
   "cfg.dns_lan_upstream.label": "转发器上游",
   "cfg.dns_sniff.desc": "镜像查看 DNS 响应；系统 DNS 不受影响",
   "cfg.dns_sniff.label": "嗅探已启用",

@@ -5,6 +5,7 @@
 #include "snisniff.h"
 #include "backend.h"
 #include "log.h"
+#include "vpn_always.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -890,6 +891,60 @@ int dns_sniff_is_soft_domain(const susanin_config *cfg, const char *dom)
     return list_match(0, cfg->vpn_always_file, dom) == 2;
 }
 
+/* Жёсткие пины vpn_always: адрес -> домен. Сама dns_sniff-запись живёт по
+ * TTL, а пин — нет: после истечения записи аудит пинов переставал узнавать
+ * в адресе политический пин (dns_sniff_ip_pinned_always возвращал 0) и снимал
+ * его. Храним соответствие отдельно и сверяем домен со списком. */
+#define DNS_SNIFF_VAPIN 64
+static char g_vapin_ip[DNS_SNIFF_VAPIN][16];
+static char g_vapin_dom[DNS_SNIFF_VAPIN][DNS_DOMAIN_MAX];
+static int  g_vapin_n;
+
+static void vapin_note(const char *ip, const char *domain)
+{
+    int i;
+
+    if (!ip || !ip[0] || !domain || !domain[0])
+        return;
+    for (i = 0; i < g_vapin_n; i++) {
+        if (!strcmp(g_vapin_ip[i], ip)) {
+            snprintf(g_vapin_dom[i], sizeof(g_vapin_dom[i]), "%s", domain);
+            return;
+        }
+    }
+    if (g_vapin_n >= DNS_SNIFF_VAPIN)
+        return;
+    snprintf(g_vapin_ip[g_vapin_n], sizeof(g_vapin_ip[0]), "%s", ip);
+    snprintf(g_vapin_dom[g_vapin_n], sizeof(g_vapin_dom[0]), "%s", domain);
+    g_vapin_n++;
+}
+
+static void vapin_del(const char *ip)
+{
+    int i, w = 0;
+
+    for (i = 0; i < g_vapin_n; i++) {
+        if (!strcmp(g_vapin_ip[i], ip))
+            continue;
+        if (w != i) {
+            memcpy(g_vapin_ip[w], g_vapin_ip[i], sizeof(g_vapin_ip[0]));
+            memcpy(g_vapin_dom[w], g_vapin_dom[i], sizeof(g_vapin_dom[0]));
+        }
+        w++;
+    }
+    g_vapin_n = w;
+}
+
+static int vapin_has(const char *ip)
+{
+    int i;
+
+    for (i = 0; i < g_vapin_n; i++)
+        if (!strcmp(g_vapin_ip[i], ip) && va_domain_listed(g_vapin_dom[i]))
+            return 1;
+    return 0;
+}
+
 /* 1 — адрес запинен именно политикой vpn_always (домен из списка, не мягкая
  * запись). Нужен аудиту пинов: dns-sniff пинит свежий edge-адрес раньше, чем
  * va_refresh отресолвит домен, поэтому в списке «наших» пинов vpn_always
@@ -912,7 +967,7 @@ int dns_sniff_ip_pinned_always(const char *ip)
         if (e->v_always == 1 && !e->v_soft)
             return 1;
     }
-    return 0;
+    return vapin_has(ip);
 }
 
 /* Пин снят извне (аудит пинов, GC, ручная чистка ipset): сбрасываем флаг у
@@ -924,6 +979,7 @@ void dns_sniff_forget_pin(const char *ip)
 
     if (!ip || !ip[0])
         return;
+    vapin_del(ip);
     for (i = 0; i < DNS_MAX_ENTRIES; i++) {
         if (g_tab[i].domain[0] && g_tab[i].pinned &&
             strcmp(g_tab[i].ip, ip) == 0)
@@ -1016,6 +1072,8 @@ static void reconcile_entry(const susanin_config *cfg, dns_entry *e, int i,
         return;
     entry_verdicts(cfg, e);
     va = e->v_always && !e->v_soft;
+    if (va)
+        vapin_note(e->ip, e->domain);
     if (!e->pinned && va) {
         backend_ok_pin_add(cfg, e->ip, cfg->ok_ttl);
         e->pinned = 1;

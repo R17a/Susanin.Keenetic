@@ -144,7 +144,7 @@
   "cfg.dns_lan_smart.label": "Local resolver first",
   "cfg.dns_lan_thread.desc": "yes - its own socket polling with a 50 ms step, independent of the engine tick; needed where the tick is rare and the SOCKS exchange does not fit",
   "cfg.dns_lan_thread.label": "Forwarder in its own thread",
-  "cfg.dns_lan_upstream.desc": "comma-separated IPv4: 8.8.8.8,1.1.1.1",
+  "cfg.dns_lan_upstream.desc": "comma-separated IPv4: 9.9.9.9",
   "cfg.dns_lan_upstream.label": "Forwarder upstreams",
   "cfg.dns_sniff.desc": "mirror DNS responses; the regular DNS is untouched",
   "cfg.dns_sniff.label": "Sniffing enabled",

@@ -5,6 +5,7 @@
 #include "dns_sniff.h"
 #include "health.h"
 #include "profiles.h"
+#include "vpn_always.h"
 #include "vpn_never.h"
 #include "vpin.h"
 #include "log.h"
@@ -1961,6 +1962,11 @@ void clr_judge(classifier_ctx *ctx, const ct_flow *flows, int n, time_t now)
                 if (f->dport == 443 && f->op >= 16 && f->rp == 0) failed = 1;
             }
             if (failed && !healthy) {
+                /* Ручной пин vpn_always сильнее автообучения: такой адрес не
+                 * эвиктим из ok и не уводим в soft-direct. Иначе политика
+                 * «всегда через VPN» отменялась на весь direct_pref_ttl. */
+                if (va_has_pin(f->dst) || dns_sniff_ip_pinned_always(f->dst))
+                    continue;
                 if (cfg->ok_evict_misses > 1) {
                     struct ofslot *os = of_touch(f->dst, udp);
                     if (os->miss < cfg->ok_evict_misses)
@@ -1981,11 +1987,7 @@ void clr_judge(classifier_ctx *ctx, const ct_flow *flows, int n, time_t now)
                  * так и происходило: адрес уже был в ok, а soft-direct выкидывал
                  * его на прямой путь, где SYN режется. Снимается это только
                  * веткой промоушена, до которой при блокированном прямом пути
-                 * дело может и не дойти.
-                 * (Отдельный случай «адрес запинен вручную в vpn_always» здесь
-                 * не закрыт: отличить ручной пин от выученного по ipset сейчас
-                 * нельзя — разница только в timeout, а его не отдаёт ни -q test,
-                 * ни -C. Это отдельная работа, а не молчаливое допущение.) */
+                 * дело может и не дойти. */
                 if (cfg->auto_direct && cfg->direct_pref_ttl > 0 &&
                     !media_port(cfg, f->dport)) {
                     backend_set_add(cfg, "susanin_direct", f->dst, cfg->direct_pref_ttl);
